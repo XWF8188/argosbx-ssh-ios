@@ -7,13 +7,22 @@ struct RunRequest: Identifiable {
     let command: String
 }
 
+/// 待确认的维护操作（重启/更新内核/卸载都要二次确认后才执行）。
+struct PendingMaintenance: Identifiable {
+    let id = UUID()
+    let title: String
+    let subcommand: String
+    let message: String
+    let destructive: Bool
+}
+
 struct DeployView: View {
     let server: ServerProfile
 
     @State private var config: DeployConfig = PresetStore.load()
     @State private var runRequest: RunRequest?
     @State private var confirmReset = false
-    @State private var confirmDelete = false
+    @State private var pendingMaintenance: PendingMaintenance?
     @State private var copiedPreview = false
 
     private var problems: [String] { CommandBuilder.validate(config) }
@@ -40,6 +49,15 @@ struct DeployView: View {
         .onChange(of: config) { _, newValue in
             PresetStore.save(newValue)
         }
+        .onChange(of: config.argoMode) { _, newMode in
+            // 手动选 Argo 模式时，自动打开对应协议开关
+            guard !newMode.isEmpty else { return }
+            var state = config.state(for: newMode)
+            if !state.enabled {
+                state.enabled = true
+                config.setState(state, for: newMode)
+            }
+        }
         .fullScreenCover(item: $runRequest) { request in
             RunLogView(server: server, title: request.title, command: request.command)
         }
@@ -51,16 +69,25 @@ struct DeployView: View {
         } message: {
             Text("会按上面选的协议和参数重新生成节点，旧节点链接会失效。")
         }
-        .confirmationDialog("确定要卸载吗？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("卸载 argosbx", role: .destructive) {
+        .confirmationDialog(
+            pendingMaintenance.map { "确定要\($0.title)吗？" } ?? "",
+            isPresented: Binding(
+                get: { pendingMaintenance != nil },
+                set: { if !$0 { pendingMaintenance = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingMaintenance
+        ) { pending in
+            Button(pending.title, role: pending.destructive ? .destructive : nil) {
                 runRequest = RunRequest(
-                    title: "卸载",
-                    command: CommandBuilder.maintenanceCommand("del", config: config)
+                    title: pending.title,
+                    command: CommandBuilder.maintenanceCommand(pending.subcommand, config: config)
                 )
+                pendingMaintenance = nil
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("会删掉服务器上的 argosbx 和全部节点，这个操作不可恢复。")
+            Button("取消", role: .cancel) { pendingMaintenance = nil }
+        } message: { pending in
+            Text(pending.message)
         }
     }
 
@@ -129,6 +156,13 @@ struct DeployView: View {
                 state.enabled = newValue
                 if !newValue { state.port = "" }
                 config.setState(state, for: variable)
+                // Argo 联动：打开三个可走 Argo 的协议时自动切到对应 Argo 模式；
+                // 关掉正在走 Argo 的协议时 Argo 回到不开。其余协议不影响 Argo。
+                if newValue, ["vwpt", "vmpt", "vxpt"].contains(variable) {
+                    config.argoMode = variable
+                } else if !newValue, config.argoMode == variable {
+                    config.argoMode = ""
+                }
             }
         )
     }
@@ -218,7 +252,7 @@ struct DeployView: View {
     private var argoSection: some View {
         GlassCard(
             title: "Argo 隧道 CDN",
-            footer: "选哪个协议走 Argo，上面对应的协议开关也要打开。固定域名和 Token 都留空就是临时隧道，重启后域名会变。"
+            footer: "打开 Vless-ws-enc / Vmess-ws / Vless-xhttp-enc 协议时会自动切到对应 Argo 模式，其余协议 Argo 为不开；也可以在这里手动改。固定域名和 Token 都留空就是临时隧道，重启后域名会变。"
         ) {
             VStack(spacing: 10) {
                 HStack(spacing: 12) {
@@ -379,10 +413,14 @@ struct DeployView: View {
                         spacing: 10
                     ) {
                         maintenanceButton("查看节点", "list", icon: "list.bullet")
-                        maintenanceButton("重启服务", "res", icon: "arrow.clockwise")
-                        maintenanceButton("更新 Xray 内核", "upx", icon: "arrow.up.circle")
-                        maintenanceButton("更新 Sing-box 内核", "ups", icon: "arrow.up.circle")
-                        maintenanceButton("更新 Argo 内核", "upa", icon: "arrow.up.circle")
+                        maintenanceButton("重启服务", "res", icon: "arrow.clockwise",
+                                          confirm: "会重启服务器上的 argosbx 服务，节点会短暂中断几秒。")
+                        maintenanceButton("更新 Xray 内核", "upx", icon: "arrow.up.circle",
+                                          confirm: "会把服务器上的 Xray 内核更新到最新版，更新时节点会短暂中断。")
+                        maintenanceButton("更新 Sing-box 内核", "ups", icon: "arrow.up.circle",
+                                          confirm: "会把服务器上的 Sing-box 内核更新到最新版，更新时节点会短暂中断。")
+                        maintenanceButton("更新 Argo 内核", "upa", icon: "arrow.up.circle",
+                                          confirm: "会把服务器上的 Argo（cloudflared）更新到最新版，临时隧道域名可能会变。")
                         Button(role: .destructive) {
                             confirmReset = true
                         } label: {
@@ -399,7 +437,12 @@ struct DeployView: View {
                 }
 
                 Button(role: .destructive) {
-                    confirmDelete = true
+                    pendingMaintenance = PendingMaintenance(
+                        title: "卸载 argosbx",
+                        subcommand: "del",
+                        message: "会删掉服务器上的 argosbx 和全部节点，这个操作不可恢复。",
+                        destructive: true
+                    )
                 } label: {
                     Label("卸载 argosbx（del）", systemImage: "trash")
                         .frame(maxWidth: .infinity)
@@ -411,12 +454,26 @@ struct DeployView: View {
         }
     }
 
-    private func maintenanceButton(_ title: String, _ subcommand: String, icon: String) -> some View {
+    private func maintenanceButton(
+        _ title: String,
+        _ subcommand: String,
+        icon: String,
+        confirm: String? = nil
+    ) -> some View {
         Button {
-            runRequest = RunRequest(
-                title: title,
-                command: CommandBuilder.maintenanceCommand(subcommand, config: config)
-            )
+            if let confirm {
+                pendingMaintenance = PendingMaintenance(
+                    title: title,
+                    subcommand: subcommand,
+                    message: confirm,
+                    destructive: false
+                )
+            } else {
+                runRequest = RunRequest(
+                    title: title,
+                    command: CommandBuilder.maintenanceCommand(subcommand, config: config)
+                )
+            }
         } label: {
             Label(title, systemImage: icon)
                 .lineLimit(1)
