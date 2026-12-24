@@ -1,0 +1,151 @@
+import Foundation
+
+/// 把部署参数拼成 argosbx 的一键命令。
+///
+/// 格式与官方生成器一致：环境变量组在前，后接脚本地址。
+/// 例：vlpt='' uuid='...' bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/argosbx/main/argosbx.sh)
+/// 协议变量只要出现就启用，值为空表示端口随机（脚本用 ${vlpt+x} 判断是否存在）。
+enum CommandBuilder {
+    static let scriptCommand = "bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/argosbx/main/argosbx.sh)"
+
+    /// shell 单引号转义：值里的单引号换成 '\''，其余字符在单引号内都是字面量。
+    static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// 端口校验：空 = 随机；否则必须是 1-65535 的纯数字。
+    static func isValidPort(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return true }
+        guard trimmed.allSatisfy(\.isNumber), let value = Int(trimmed) else { return false }
+        return (1...65535).contains(value)
+    }
+
+    /// 参数校验，返回中文问题清单；空数组 = 可以部署。
+    static func validate(_ config: DeployConfig) -> [String] {
+        var problems: [String] = []
+
+        if config.enabledVariables.isEmpty {
+            problems.append("至少选一个协议才能部署。")
+        }
+        for variable in config.enabledVariables {
+            let port = config.state(for: variable).port
+            if !isValidPort(port) {
+                let title = ProtocolCatalog.all.first { $0.variable == variable }?.title ?? variable
+                problems.append("\(title) 的端口不对：留空是随机端口，填就填 1-65535 的数字。")
+            }
+        }
+        if config.subEnabled && !isValidPort(config.subpt) {
+            problems.append("订阅端口不对：留空是随机端口，填就填 1-65535 的数字。")
+        }
+        if !config.argoMode.isEmpty && !config.state(for: config.argoMode).enabled {
+            let title = ProtocolCatalog.all.first { $0.variable == config.argoMode }?.title ?? config.argoMode
+            problems.append("Argo 隧道选的是 \(title)，但这个协议还没启用，先把上面的 \(title) 开关打开。")
+        }
+        if config.argoMode == "vxpt" && (config.agn.trimmingCharacters(in: .whitespaces).isEmpty
+            || config.agk.trimmingCharacters(in: .whitespaces).isEmpty) {
+            problems.append("Vless-xhttp-enc 的 Argo 隧道只支持固定隧道，固定域名（agn）和 Token（agk）都要填。")
+        }
+        return problems
+    }
+
+    /// 变量组（不含脚本部分），部署和 rep 重置共用。
+    static func variableAssignments(_ config: DeployConfig) -> String {
+        var pairs: [(String, String)] = []
+
+        for variable in config.enabledVariables {
+            let port = config.state(for: variable).port.trimmingCharacters(in: .whitespaces)
+            pairs.append((variable, port))
+        }
+
+        func addIfNotEmpty(_ key: String, _ value: String) {
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { pairs.append((key, trimmed)) }
+        }
+
+        addIfNotEmpty("warp", config.warp)
+        addIfNotEmpty("uuid", config.uuid)
+        // reym 只在 Reality 相关协议启用时有意义，但带上无害；和官方生成器一样按需出现
+        let realityEnabled = ["vlpt", "xhpt", "arpt"].contains { config.state(for: $0).enabled }
+        if realityEnabled { addIfNotEmpty("reym", config.reym) }
+        addIfNotEmpty("cfip", config.cfip)
+        if config.alns { pairs.append(("alns", "y")) }
+        if config.state(for: "hypt").enabled { addIfNotEmpty("hyjpt", config.hyjpt) }
+        addIfNotEmpty("cdnym", config.cdnym)
+        addIfNotEmpty("name", config.name)
+        addIfNotEmpty("ippz", config.ippz)
+
+        if config.subEnabled {
+            pairs.append(("sub", "y"))
+            addIfNotEmpty("subid", config.subid)
+            addIfNotEmpty("subpt", config.subpt)
+        }
+
+        if !config.argoMode.isEmpty {
+            pairs.append(("argo", config.argoMode))
+            // agqc 和官方生成器一致：开 Argo 时总是带上，空 = TCP，y = UDP
+            pairs.append(("agqc", config.agqcUDP ? "y" : ""))
+            addIfNotEmpty("agn", config.agn)
+            addIfNotEmpty("agk", config.agk)
+        }
+
+        if config.oap { pairs.append(("oap", "y")) }
+
+        return pairs.map { "\($0.0)=\(shellQuoted($0.1))" }.joined(separator: " ")
+    }
+
+    /// 完整部署命令。
+    static func deployCommand(_ config: DeployConfig) -> String {
+        let vars = variableAssignments(config)
+        return vars.isEmpty ? scriptCommand : "\(vars) \(scriptCommand)"
+    }
+
+    /// 重置命令：变量组 + 脚本 rep（和官方生成器的 rep 快捷方式一致）。
+    static func resetCommand(_ config: DeployConfig) -> String {
+        let vars = variableAssignments(config)
+        return vars.isEmpty ? "\(scriptCommand) rep" : "\(vars) \(scriptCommand) rep"
+    }
+
+    /// 维护子命令：list / res / upx / ups / upa / del。
+    /// 官方生成器的做法是脚本地址后面直接跟子命令，不是 agsbx 命令。
+    static func maintenanceCommand(_ subcommand: String, config: DeployConfig) -> String {
+        if subcommand == "list" && (config.ippz == "4" || config.ippz == "6") {
+            return "ippz=\(shellQuoted(config.ippz)) \(scriptCommand) list"
+        }
+        return "\(scriptCommand) \(subcommand)"
+    }
+}
+
+/// 从脚本输出里提取节点链接和订阅链接。
+enum LinkExtractor {
+    private static let schemes = [
+        "vless", "vmess", "hysteria2", "hy2", "tuic", "anytls",
+        "ss", "socks5", "socks", "snell", "naive+https", "trojan",
+    ]
+
+    static func extract(from text: String) -> [String] {
+        var found: [String] = []
+        var seen = Set<String>()
+
+        let schemePattern = schemes.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        // 节点链接 + http(s) 订阅链接；链接里不含空白和引号类字符
+        let pattern = "(?:\(schemePattern))://[^\\s\"'<>\\[\\]{}|]+|https?://[^\\s\"'<>\\[\\]{}|]+"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+
+        let range = NSRange(text.startIndex..., in: text)
+        for match in regex.matches(in: text, range: range) {
+            guard let matchRange = Range(match.range, in: text) else { continue }
+            var link = String(text[matchRange])
+            // 去掉句尾标点误吞
+            while let last = link.last, "，。；、,.);".contains(last) {
+                link.removeLast()
+            }
+            // 脚本地址本身不是节点链接，过滤掉
+            if link.contains("raw.githubusercontent.com/yonggekkk/argosbx") { continue }
+            if seen.insert(link).inserted {
+                found.append(link)
+            }
+        }
+        return found
+    }
+}

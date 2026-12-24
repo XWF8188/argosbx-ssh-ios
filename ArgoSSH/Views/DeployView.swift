@@ -1,0 +1,420 @@
+import SwiftUI
+import UIKit
+
+struct RunRequest: Identifiable {
+    let id = UUID()
+    let title: String
+    let command: String
+}
+
+struct DeployView: View {
+    let server: ServerProfile
+
+    @State private var config: DeployConfig = PresetStore.load()
+    @State private var runRequest: RunRequest?
+    @State private var confirmReset = false
+    @State private var confirmDelete = false
+    @State private var copiedPreview = false
+
+    private var problems: [String] { CommandBuilder.validate(config) }
+    private var deployCommand: String { CommandBuilder.deployCommand(config) }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: GlassTheme.cardSpacing) {
+                serverSection
+                protocolSections
+                globalSection
+                subscriptionSection
+                argoSection
+                advancedSection
+                previewSection
+                maintenanceSection
+            }
+            .padding(.horizontal, GlassTheme.pagePadding)
+            .padding(.vertical, GlassTheme.cardSpacing)
+        }
+        .glassPage()
+        .navigationTitle(server.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: config) { _, newValue in
+            PresetStore.save(newValue)
+        }
+        .fullScreenCover(item: $runRequest) { request in
+            RunLogView(server: server, title: request.title, command: request.command)
+        }
+        .confirmationDialog("确定要重置吗？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("重置并按当前参数重新部署", role: .destructive) {
+                runRequest = RunRequest(title: "重置部署", command: CommandBuilder.resetCommand(config))
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会按上面选的协议和参数重新生成节点，旧节点链接会失效。")
+        }
+        .confirmationDialog("确定要卸载吗？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("卸载 argosbx", role: .destructive) {
+                runRequest = RunRequest(
+                    title: "卸载",
+                    command: CommandBuilder.maintenanceCommand("del", config: config)
+                )
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会删掉服务器上的 argosbx 和全部节点，这个操作不可恢复。")
+        }
+    }
+
+    // MARK: - 服务器信息
+
+    private var serverSection: some View {
+        GlassCard(title: "服务器") {
+            LabeledContent("地址", value: "\(server.username)@\(server.host):\(server.port)")
+        }
+    }
+
+    // MARK: - 协议选择
+
+    private var protocolSections: some View {
+        ForEach(ProtocolOption.Group.allCases, id: \.self) { group in
+            GlassCard(
+                title: group.rawValue,
+                footer: group == .xray ? "打开开关启用协议，端口留空就是随机端口。至少选一个。" : nil
+            ) {
+                VStack(spacing: 0) {
+                    let options = ProtocolCatalog.options(in: group)
+                    ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                        protocolRow(option)
+                        if index < options.count - 1 {
+                            GlassDivider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func protocolRow(_ option: ProtocolOption) -> some View {
+        let state = config.state(for: option.variable)
+        return HStack(spacing: 10) {
+            Toggle(isOn: bindingEnabled(option.variable)) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(option.title)
+                    Text(option.variable)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(GlassTheme.accent)
+            if state.enabled {
+                TextField("随机端口", text: bindingPort(option.variable))
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 104)
+                    .glassField()
+            }
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(state.enabled ? GlassTheme.accent.opacity(0.14) : Color.clear)
+        )
+    }
+
+    private func bindingEnabled(_ variable: String) -> Binding<Bool> {
+        Binding(
+            get: { config.state(for: variable).enabled },
+            set: { newValue in
+                var state = config.state(for: variable)
+                state.enabled = newValue
+                if !newValue { state.port = "" }
+                config.setState(state, for: variable)
+            }
+        )
+    }
+
+    private func bindingPort(_ variable: String) -> Binding<String> {
+        Binding(
+            get: { config.state(for: variable).port },
+            set: { newValue in
+                var state = config.state(for: variable)
+                state.port = newValue
+                config.setState(state, for: variable)
+            }
+        )
+    }
+
+    // MARK: - 全局参数
+
+    private var globalSection: some View {
+        GlassCard(title: "全局参数") {
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    TextField("UUID（留空随机）", text: $config.uuid)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                        .glassField()
+                    Button("生成") {
+                        config.uuid = UUID().uuidString.lowercased()
+                    }
+                    .buttonStyle(.glass)
+                }
+                labeledField("Reality 域名") {
+                    TextField("apple.com", text: $config.reym)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                labeledField("节点名称前缀") {
+                    TextField("留空用协议名", text: $config.name)
+                        .multilineTextAlignment(.trailing)
+                }
+                Picker("WARP 出站", selection: $config.warp) {
+                    ForEach(WarpOption.all) { option in
+                        Text(option.title).tag(option.value)
+                    }
+                }
+                .tint(GlassTheme.accent)
+            }
+        }
+    }
+
+    // MARK: - 订阅
+
+    private var subscriptionSection: some View {
+        GlassCard(
+            title: "订阅链接",
+            footer: "开启后会给出 Clash/Mihomo、Sing-box 和聚合节点的订阅链接。"
+        ) {
+            VStack(spacing: 10) {
+                Toggle("启用订阅链接", isOn: $config.subEnabled)
+                    .tint(GlassTheme.accent)
+                if config.subEnabled {
+                    labeledField("订阅密码") {
+                        TextField("留空默认 uuid 路径", text: $config.subid)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    labeledField("订阅端口") {
+                        TextField("留空随机", text: $config.subpt)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Argo
+
+    private var argoSection: some View {
+        GlassCard(
+            title: "Argo 隧道 CDN",
+            footer: "选哪个协议走 Argo，上面对应的协议开关也要打开。固定域名和 Token 都留空就是临时隧道，重启后域名会变。"
+        ) {
+            VStack(spacing: 10) {
+                Picker("Argo 隧道", selection: $config.argoMode) {
+                    Text("不开").tag("")
+                    Text("Vmess-ws 走 Argo").tag("vmpt")
+                    Text("Vless-ws-enc 走 Argo").tag("vwpt")
+                    Text("Vless-xhttp-enc 走 Argo（仅固定隧道）").tag("vxpt")
+                }
+                .tint(GlassTheme.accent)
+                if !config.argoMode.isEmpty {
+                    Toggle("UDP（QUIC）模式", isOn: $config.agqcUDP)
+                        .tint(GlassTheme.accent)
+                    labeledField("固定域名 agn") {
+                        TextField("留空临时隧道", text: $config.agn)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    labeledField("固定 Token agk") {
+                        SecureField("ey 开头的 Token", text: $config.agk)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 高级
+
+    private var advancedSection: some View {
+        GlassCard {
+            DisclosureGroup("高级选项") {
+                VStack(spacing: 10) {
+                    labeledField("CDN 优选 cfip") {
+                        TextField("留空默认优选域名", text: $config.cfip)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    labeledField("CF 解析域名 cdnym") {
+                        TextField("回源 CDN 时用", text: $config.cdnym)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Toggle("域名 IP 证书 TLS（alns）", isOn: $config.alns)
+                        .tint(GlassTheme.accent)
+                    labeledField("HY2 端口跳跃 hyjpt") {
+                        TextField("如 20000:30000", text: $config.hyjpt)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Picker("配置导出 ippz", selection: $config.ippz) {
+                        Text("自动").tag("")
+                        Text("导出 IPv4").tag("4")
+                        Text("导出 IPv6").tag("6")
+                    }
+                    .tint(GlassTheme.accent)
+                    Toggle("开放所有端口（oap）", isOn: $config.oap)
+                        .tint(GlassTheme.accent)
+                    if config.oap {
+                        Text("警告：oap 会清空服务器的防火墙规则、开放全部端口。只在端口连不上时开一次，开完记得关掉这个开关。")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.top, 10)
+            }
+            .tint(GlassTheme.accent)
+        }
+    }
+
+    // MARK: - 命令预览 + 部署
+
+    private var previewSection: some View {
+        GlassCard(
+            title: "部署命令预览",
+            footer: "参数会自动保存，下次打开还是这套。点部署后 App 会 SSH 连上服务器执行这条命令。"
+        ) {
+            VStack(spacing: 12) {
+                Text(deployCommand)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.black.opacity(0.28))
+                    )
+                    .foregroundStyle(Color.white.opacity(0.92))
+
+                if !problems.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(problems, id: \.self) { problem in
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            UIPasteboard.general.string = deployCommand
+                            copiedPreview = true
+                        } label: {
+                            Label(copiedPreview ? "已复制" : "复制命令", systemImage: "doc.on.doc")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.glass)
+
+                        Button {
+                            runRequest = RunRequest(title: "一键部署", command: deployCommand)
+                        } label: {
+                            Label("一键部署", systemImage: "bolt.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .tint(GlassTheme.accent)
+                        .disabled(!problems.isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 维护
+
+    private var maintenanceSection: some View {
+        GlassCard(title: "维护（已装过 argosbx 的服务器）") {
+            VStack(spacing: 10) {
+                GlassEffectContainer(spacing: 10) {
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                        spacing: 10
+                    ) {
+                        maintenanceButton("查看节点", "list", icon: "list.bullet")
+                        maintenanceButton("重启服务", "res", icon: "arrow.clockwise")
+                        maintenanceButton("更新 Xray 内核", "upx", icon: "arrow.up.circle")
+                        maintenanceButton("更新 Sing-box 内核", "ups", icon: "arrow.up.circle")
+                        maintenanceButton("更新 Argo 内核", "upa", icon: "arrow.up.circle")
+                        Button(role: .destructive) {
+                            confirmReset = true
+                        } label: {
+                            Label("重置（rep）", systemImage: "arrow.triangle.2.circlepath")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.glass)
+                        .tint(.orange)
+                        .disabled(!problems.isEmpty)
+                    }
+                }
+
+                Button(role: .destructive) {
+                    confirmDelete = true
+                } label: {
+                    Label("卸载 argosbx（del）", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.glass)
+                .tint(.red)
+            }
+        }
+    }
+
+    private func maintenanceButton(_ title: String, _ subcommand: String, icon: String) -> some View {
+        Button {
+            runRequest = RunRequest(
+                title: title,
+                command: CommandBuilder.maintenanceCommand(subcommand, config: config)
+            )
+        } label: {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+        }
+        .buttonStyle(.glass)
+    }
+
+    // MARK: - 通用行
+
+    /// 左标签 + 右输入框，输入框带玻璃协调的半透明底。
+    private func labeledField<Field: View>(
+        _ label: String,
+        @ViewBuilder field: () -> Field
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .fixedSize()
+            Spacer()
+            field()
+                .frame(maxWidth: 200)
+                .glassField()
+        }
+    }
+}

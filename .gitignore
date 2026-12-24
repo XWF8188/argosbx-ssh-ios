@@ -1,0 +1,8 @@
+# XcodeGen 生成的工程不入库，CI 里重新生成
+*.xcodeproj/
+build/
+Payload/
+*.ipa
+DerivedData/
+.DS_Store
+xcuserdata/

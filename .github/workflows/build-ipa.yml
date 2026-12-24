@@ -1,0 +1,49 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    # 钉死 macos-26：带 Xcode 26 / iOS 26 SDK，Liquid Glass 原生 API 需要
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive (no signing)
+        run: |
+          xcodebuild archive \
+            -project ArgoSSH.xcodeproj \
+            -scheme ArgoSSH \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/ArgoSSH.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/ArgoSSH.xcarchive/Products/Applications/*.app Payload/
+          zip -r ArgoSSH-unsigned.ipa Payload
+          ls -lh ArgoSSH-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArgoSSH-unsigned-ipa
+          path: ArgoSSH-unsigned.ipa
+          retention-days: 30
