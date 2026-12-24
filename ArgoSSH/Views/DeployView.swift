@@ -39,6 +39,19 @@ struct DeployView: View {
         return repMode ? base + "本次命令末尾带 rep，按新变量调整并更新脚本。" : base
     }
 
+    // 参数输入框随协议启用：没选相关协议时变灰禁用，不能输入
+    private func anyEnabled(_ variables: [String]) -> Bool {
+        variables.contains { config.state(for: $0).enabled }
+    }
+    /// CDN 优选 cfip：Vmess-ws / Vless-xhttp-tls-TCP/UDP / Vless-ws-enc / Vless-xhttp-enc
+    private var cfipEnabled: Bool { anyEnabled(["vmpt", "xcpt", "vwpt", "vxpt"]) }
+    /// CF 解析域名 cdnym：Vmess-ws / Vless-ws-enc / Vless-xhttp-enc
+    private var cdnymEnabled: Bool { anyEnabled(["vmpt", "vwpt", "vxpt"]) }
+    /// Reality 域名 reym：Vless-tcp-reality-enc / Vless-xhttp-reality-enc（Any-reality 同属 Reality）
+    private var reymEnabled: Bool { anyEnabled(["vlpt", "xhpt", "arpt"]) }
+    /// HY2 端口跳跃 hyjpt：选了 Hysteria2 才能输入
+    private var hyjptEnabled: Bool { config.state(for: "hypt").enabled }
+
     private var problems: [String] { CommandBuilder.validate(config) }
     private var deployCommand: String { CommandBuilder.deployCommand(config) }
     /// 实际执行/预览的命令：repMode 时命令末尾多出 rep（调整并更新）
@@ -333,7 +346,7 @@ struct DeployView: View {
                     }
                     .buttonStyle(.glass)
                 }
-                labeledField("Reality 域名") {
+                labeledField("Reality 域名", enabled: reymEnabled) {
                     TextField("apple.com", text: $config.reym)
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
@@ -447,13 +460,13 @@ struct DeployView: View {
         GlassCard {
             DisclosureGroup {
                 VStack(spacing: 10) {
-                    labeledField("CDN 优选 cfip") {
+                    labeledField("CDN 优选 cfip", enabled: cfipEnabled) {
                         TextField("留空默认优选域名", text: $config.cfip)
                             .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
-                    labeledField("CF 解析域名 cdnym") {
+                    labeledField("CF 解析域名 cdnym", enabled: cdnymEnabled) {
                         TextField("回源 CDN 时用", text: $config.cdnym)
                             .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
@@ -461,7 +474,7 @@ struct DeployView: View {
                     }
                     Toggle("域名 IP 证书 TLS（alns）", isOn: alnsBinding)
                         .tint(GlassTheme.accent)
-                    labeledField("HY2 端口跳跃 hyjpt") {
+                    labeledField("HY2 端口跳跃 hyjpt", enabled: hyjptEnabled) {
                         TextField("如 20000:30000", text: $config.hyjpt)
                             .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
@@ -699,6 +712,7 @@ struct DeployView: View {
     /// 左标签 + 右输入框，输入框带玻璃协调的半透明底。
     private func labeledField<Field: View>(
         _ label: String,
+        enabled: Bool = true,
         @ViewBuilder field: () -> Field
     ) -> some View {
         HStack(spacing: 12) {
@@ -709,5 +723,7 @@ struct DeployView: View {
                 .frame(maxWidth: 200)
                 .glassField()
         }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
     }
 }

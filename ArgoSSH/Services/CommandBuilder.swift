@@ -74,10 +74,16 @@ enum CommandBuilder {
         // reym 只在 Reality 相关协议启用时有意义，但带上无害；和官方生成器一样按需出现
         let realityEnabled = ["vlpt", "xhpt", "arpt"].contains { config.state(for: $0).enabled }
         if realityEnabled { addIfNotEmpty("reym", config.reym) }
-        addIfNotEmpty("cfip", config.cfip)
+        // cfip 只在 Vmess-ws / Vless-xhttp-tls-TCP/UDP / Vless-ws-enc / Vless-xhttp-enc 时带上
+        if ["vmpt", "xcpt", "vwpt", "vxpt"].contains(where: { config.state(for: $0).enabled }) {
+            addIfNotEmpty("cfip", config.cfip)
+        }
         if config.alns { pairs.append(("alns", "y")) }
         if config.state(for: "hypt").enabled { addIfNotEmpty("hyjpt", config.hyjpt) }
-        addIfNotEmpty("cdnym", config.cdnym)
+        // cdnym 只在 Vmess-ws / Vless-ws-enc / Vless-xhttp-enc 时带上
+        if ["vmpt", "vwpt", "vxpt"].contains(where: { config.state(for: $0).enabled }) {
+            addIfNotEmpty("cdnym", config.cdnym)
+        }
         addIfNotEmpty("name", config.name)
         addIfNotEmpty("ippz", config.ippz)
 
