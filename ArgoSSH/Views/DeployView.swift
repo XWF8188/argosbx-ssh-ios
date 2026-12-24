@@ -58,15 +58,6 @@ struct DeployView: View {
         .onChange(of: config) { _, newValue in
             PresetStore.save(newValue)
         }
-        .onChange(of: config.argoMode) { _, newMode in
-            // 手动选 Argo 模式时，自动打开对应协议开关
-            guard !newMode.isEmpty else { return }
-            var state = config.state(for: newMode)
-            if !state.enabled {
-                state.enabled = true
-                config.setState(state, for: newMode)
-            }
-        }
         .fullScreenCover(item: $runRequest) { request in
             RunLogView(server: server, title: request.title, command: request.command)
         }
@@ -179,13 +170,47 @@ struct DeployView: View {
                 state.enabled = newValue
                 if !newValue { state.port = "" }
                 config.setState(state, for: variable)
-                // Argo 联动：打开三个可走 Argo 的协议时自动切到对应 Argo 模式；
+                // Argo 联动（互斥）：三个可走 Argo 的协议同时只能开一个。
+                // 打开其中一个时自动切到对应 Argo 模式并关掉另外两个；
                 // 关掉正在走 Argo 的协议时 Argo 回到不开。其余协议不影响 Argo。
-                if newValue, ["vwpt", "vmpt", "vxpt"].contains(variable) {
+                if newValue, Self.argoVariables.contains(variable) {
                     config.argoMode = variable
+                    disableOtherArgoProtocols(except: variable)
                 } else if !newValue, config.argoMode == variable {
                     config.argoMode = ""
                 }
+            }
+        )
+    }
+
+    private static let argoVariables = ["vwpt", "vmpt", "vxpt"]
+
+    /// 关掉三个 Argo 协议里除指定协议外的另外两个（互斥切换）。
+    private func disableOtherArgoProtocols(except keep: String) {
+        for variable in Self.argoVariables where variable != keep {
+            var state = config.state(for: variable)
+            if state.enabled {
+                state.enabled = false
+                state.port = ""
+                config.setState(state, for: variable)
+            }
+        }
+    }
+
+    /// Argo 选择器双向联动（互斥）：手动选某个协议走 Argo 时，
+    /// 同步打开上面对应的协议开关，并关掉另外两个 Argo 协议。
+    private var argoModeBinding: Binding<String> {
+        Binding(
+            get: { config.argoMode },
+            set: { newMode in
+                config.argoMode = newMode
+                guard !newMode.isEmpty else { return }
+                var state = config.state(for: newMode)
+                if !state.enabled {
+                    state.enabled = true
+                    config.setState(state, for: newMode)
+                }
+                disableOtherArgoProtocols(except: newMode)
             }
         )
     }
@@ -275,14 +300,14 @@ struct DeployView: View {
     private var argoSection: some View {
         GlassCard(
             title: "Argo 隧道 CDN",
-            footer: "打开 Vless-ws-enc / Vmess-ws / Vless-xhttp-enc 协议时会自动切到对应 Argo 模式，其余协议 Argo 为不开；也可以在这里手动改。固定域名和 Token 都留空就是临时隧道，重启后域名会变。"
+            footer: "双向联动且互斥：Vless-ws-enc / Vmess-ws / Vless-xhttp-enc 三个协议同时只能开一个，来回切换时协议开关跟着切换、另外两个自动关闭；其余协议 Argo 为不开。固定域名和 Token 都留空就是临时隧道，重启后域名会变。"
         ) {
             VStack(spacing: 10) {
                 HStack(spacing: 12) {
                     Text("Argo 隧道")
                         .fixedSize()
                     Spacer()
-                    Picker("Argo 隧道", selection: $config.argoMode) {
+                    Picker("Argo 隧道", selection: argoModeBinding) {
                         Text("不开").tag("")
                         Text("Vmess-ws 走 Argo").tag("vmpt")
                         Text("Vless-ws-enc 走 Argo").tag("vwpt")

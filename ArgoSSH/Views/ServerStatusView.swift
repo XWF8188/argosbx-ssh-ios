@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 服务器实时状态区：App 在前台时每 5 秒自动 SSH 拉一次，
+/// 服务器实时状态区：App 在前台时每 10 秒自动 SSH 拉一次，
 /// 切到桌面/后台立即停（不常驻、省电），回前台自动恢复并立即刷一次。
 /// 首页卡片和部署页共用。refreshToken 变化时也会立即重拉（首页一键刷新全部）。
 struct ServerStatusSection: View {
@@ -71,7 +71,7 @@ struct ServerStatusSection: View {
                 let start = ContinuousClock.now
                 await load()
                 let elapsed = ContinuousClock.now - start
-                let wait = Duration.seconds(5) - elapsed
+                let wait = Duration.seconds(10) - elapsed
                 if wait > .zero {
                     try? await Task.sleep(for: wait)
                 }
