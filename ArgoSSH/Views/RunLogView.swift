@@ -7,6 +7,8 @@ struct RunLogView: View {
     let server: ServerProfile
     let title: String
     let command: String
+    /// 查看节点时从输出里恢复到上次完整命令后回调（没装过则不回调）
+    var onRecoveredCommand: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
@@ -162,7 +164,12 @@ struct RunLogView: View {
                 case .finished:
                     isRunning = false
                     statusIsError = false
-                    statusMessage = "执行完成。节点链接在上面，点一条复制，或点右上角复制全部。"
+                    if let recovered = CommandParser.extractRecoveredCommand(from: logText) {
+                        onRecoveredCommand?(recovered)
+                        statusMessage = "执行完成。已恢复服务器上次的完整命令，关闭本页后命令预览和协议开关会同步为原设置。"
+                    } else {
+                        statusMessage = "执行完成。节点链接在上面，点一条复制，或点右上角复制全部。"
+                    }
                 case .failed(let message):
                     isRunning = false
                     statusIsError = true

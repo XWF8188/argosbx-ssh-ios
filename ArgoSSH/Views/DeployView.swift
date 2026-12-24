@@ -5,6 +5,7 @@ struct RunRequest: Identifiable {
     let id = UUID()
     let title: String
     let command: String
+    var onRecoveredCommand: ((String) -> Void)? = nil
 }
 
 /// 待确认的维护操作（重启/更新内核/卸载都要二次确认后才执行）。
@@ -98,7 +99,7 @@ struct DeployView: View {
             lastGeneratedCommand = newCommand
         }
         .fullScreenCover(item: $runRequest) { request in
-            RunLogView(server: server, title: request.title, command: request.command)
+            RunLogView(server: server, title: request.title, command: request.command, onRecoveredCommand: request.onRecoveredCommand)
         }
         .confirmationDialog(repMode ? "确定要调整并更新吗？" : "确定要一键部署吗？", isPresented: $confirmDeploy, titleVisibility: .visible) {
             Button(repMode ? "开始调整并更新（rep）" : "开始部署") {
@@ -294,6 +295,26 @@ struct DeployView: View {
         }
         message += extraNote
         parseMessage = message
+    }
+
+    /// 查看节点恢复到服务器上次完整命令：同步协议开关/参数，预览呈现完整原命令。
+    private func applyRecoveredCommand(_ recovered: String) {
+        guard let result = CommandParser.parse(recovered) else { return }
+        var parsedConfig = result.config
+        if !parsedConfig.alns, parsedConfig.state(for: "nvpt").enabled {
+            var naive = parsedConfig.state(for: "nvpt")
+            naive.enabled = false
+            naive.port = ""
+            parsedConfig.setState(naive, for: "nvpt")
+        }
+        // 保留当前命令类型选择（curl/wget 是本机偏好，不被服务器旧命令覆盖）
+        parsedConfig.commandType = config.commandType
+        config = parsedConfig
+        repMode = recovered.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(" rep")
+        commandDraft = recovered
+        lastGeneratedCommand = recovered
+        parseMessage = "已从服务器恢复上次完整命令，协议开关和参数已同步为原设置。"
+        copiedPreview = false
     }
 
     /// alns 关闭时 Naiveproxy 一并关闭并变灰；开启后 Naiveproxy 恢复可手动开启（不自动打开）。
@@ -694,7 +715,10 @@ struct DeployView: View {
             } else {
                 runRequest = RunRequest(
                     title: title,
-                    command: CommandBuilder.maintenanceCommand(subcommand, config: config)
+                    command: CommandBuilder.maintenanceCommand(subcommand, config: config),
+                    onRecoveredCommand: subcommand == "list" ? { recovered in
+                        applyRecoveredCommand(recovered)
+                    } : nil
                 )
             }
         } label: {

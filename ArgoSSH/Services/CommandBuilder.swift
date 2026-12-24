@@ -139,6 +139,20 @@ enum CommandParser {
         var notes: [String]
     }
 
+    /// 从「查看节点」输出里提取上次完整命令。
+    /// argosbx 把上次部署命令存在 ~/agsbx/sh.txt，list 输出会打印
+    /// 「上次输入的完整脚本：<完整命令>」；没装过的服务器没有这一行，返回 nil。
+    static func extractRecoveredCommand(from log: String) -> String? {
+        for line in log.split(separator: "\n") {
+            guard let range = line.range(of: "上次输入的完整脚本：") else { continue }
+            let command = String(line[range.upperBound...])
+                .trimmingCharacters(in: .whitespaces)
+            guard command.contains("argosbx.sh"), parse(command) != nil else { continue }
+            return command
+        }
+        return nil
+    }
+
     static func parse(_ text: String) -> Result? {
         // 只解析脚本部分之前的变量组，避免误认 URL 里的等号
         var head = text

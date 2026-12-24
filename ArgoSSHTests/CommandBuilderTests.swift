@@ -144,6 +144,17 @@ final class CommandBuilderTests: XCTestCase {
         XCTAssertTrue(links.contains { $0.contains("/sub/") })
     }
 
+    func testExtractRecoveredCommand() {
+        let log = """
+        上次输入的完整脚本：vlpt="443" hypt="" bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/argosbx/main/argosbx.sh)
+        Argosbx脚本一键SSH命令生器在线网址：https://yonggekkk.github.io/argosbx/
+        """
+        let recovered = CommandParser.extractRecoveredCommand(from: log)
+        XCTAssertNotNil(recovered)
+        XCTAssertTrue(recovered?.contains("vlpt=") == true)
+        XCTAssertNil(CommandParser.extractRecoveredCommand(from: "提示：未安装argosbx脚本"))
+    }
+
     func testLinkFilteringAndAnnotation() {
         let output = """
         生成器 https://yonggekkk.github.io/argosbx/
