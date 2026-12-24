@@ -25,6 +25,9 @@ struct DeployView: View {
     @State private var confirmReset = false
     @State private var pendingMaintenance: PendingMaintenance?
     @State private var copiedPreview = false
+    @State private var commandDraft = ""
+    @State private var lastGeneratedCommand = ""
+    @State private var parseMessage: String?
 
     private var deployConfirmMessage: String {
         let names = ProtocolCatalog.all
@@ -58,6 +61,17 @@ struct DeployView: View {
         .onChange(of: config) { _, newValue in
             PresetStore.save(newValue)
         }
+        .onAppear {
+            commandDraft = deployCommand
+            lastGeneratedCommand = deployCommand
+        }
+        .onChange(of: deployCommand) { _, newCommand in
+            // 用户没改过预览框时，开关变化自动同步；改过/粘贴过则保留，等解析应用
+            if commandDraft == lastGeneratedCommand {
+                commandDraft = newCommand
+            }
+            lastGeneratedCommand = newCommand
+        }
         .fullScreenCover(item: $runRequest) { request in
             RunLogView(server: server, title: request.title, command: request.command)
         }
@@ -69,13 +83,13 @@ struct DeployView: View {
         } message: {
             Text(deployConfirmMessage)
         }
-        .confirmationDialog("确定要重置吗？", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("重置并按当前参数重新部署", role: .destructive) {
-                runRequest = RunRequest(title: "重置部署", command: CommandBuilder.resetCommand(config))
+        .confirmationDialog("确定要调整并更新吗？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("按当前参数调整并更新（rep）", role: .destructive) {
+                runRequest = RunRequest(title: "调整并更新（rep）", command: CommandBuilder.resetCommand(config))
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会按上面选的协议和参数重新生成节点，旧节点链接会失效。")
+            Text("会按上面选的协议和参数重新生成节点并更新脚本；端口留空随机、UUID 留空沿用原来的，旧节点链接可能失效。所有变量设置完成后再执行。")
         }
         .confirmationDialog(
             pendingMaintenance.map { "确定要\($0.title)吗？" } ?? "",
@@ -212,6 +226,30 @@ struct DeployView: View {
                 }
                 disableOtherArgoProtocols(except: newMode)
             }
+        )
+    }
+
+    private func applyPastedCommand() {
+        guard let result = CommandParser.parse(commandDraft) else {
+            parseMessage = "没认出变量，请粘贴完整的一键命令（变量组 + bash <(...) 形式）。"
+            return
+        }
+        config = result.config
+        // 应用后预览框同步为重新生成的规范命令
+        let regenerated = CommandBuilder.deployCommand(result.config)
+        commandDraft = regenerated
+        lastGeneratedCommand = regenerated
+        var message = "已解析 \(result.recognized) 个变量，协议开关和参数已按命令打开并保存。"
+        if !result.notes.isEmpty {
+            message += result.notes.joined()
+        }
+        parseMessage = message
+    }
+
+    private var commandTypeBinding: Binding<String> {
+        Binding(
+            get: { config.commandType ?? "curl" },
+            set: { config.commandType = $0 }
         )
     }
 
@@ -396,12 +434,26 @@ struct DeployView: View {
     private var previewSection: some View {
         GlassCard(
             title: "部署命令预览",
-            footer: "参数会自动保存，下次打开还是这套。点部署后 App 会 SSH 连上服务器执行这条命令。"
+            footer: "命令可滑动选择复制；也可以把生成器或别处的一键命令粘贴进来，点「解析并应用」，上面的协议开关和参数会按命令自动打开并保存。点部署后 App 会 SSH 连上服务器执行这条命令。"
         ) {
             VStack(spacing: 12) {
-                Text(deployCommand)
+                HStack(spacing: 12) {
+                    Text("命令类型")
+                        .fixedSize()
+                    Spacer()
+                    Picker("命令类型", selection: commandTypeBinding) {
+                        Text("curl").tag("curl")
+                        Text("wget").tag("wget")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                TextField("部署命令", text: $commandDraft, axis: .vertical)
                     .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
+                    .lineLimit(3...10)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(
@@ -409,6 +461,40 @@ struct DeployView: View {
                             .fill(Color.black.opacity(0.28))
                     )
                     .foregroundStyle(Color.white.opacity(0.92))
+                    .tint(.cyan)
+
+                if commandDraft != deployCommand {
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button {
+                                applyPastedCommand()
+                            } label: {
+                                Label("解析并应用", systemImage: "wand.and.stars")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .tint(GlassTheme.accent)
+
+                            Button {
+                                commandDraft = deployCommand
+                                parseMessage = nil
+                            } label: {
+                                Label("恢复生成命令", systemImage: "arrow.uturn.backward")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.glass)
+                        }
+                    }
+                }
+
+                if let parseMessage {
+                    Label(parseMessage, systemImage: "checkmark.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.green)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 if !problems.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -472,7 +558,7 @@ struct DeployView: View {
                         Button(role: .destructive) {
                             confirmReset = true
                         } label: {
-                            Label("重置（rep）", systemImage: "arrow.triangle.2.circlepath")
+                            Label("调整并更新（rep）", systemImage: "arrow.triangle.2.circlepath")
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                                 .frame(maxWidth: .infinity)

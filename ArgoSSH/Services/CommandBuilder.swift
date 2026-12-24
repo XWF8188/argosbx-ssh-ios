@@ -7,6 +7,12 @@ import Foundation
 /// 协议变量只要出现就启用，值为空表示端口随机（脚本用 ${vlpt+x} 判断是否存在）。
 enum CommandBuilder {
     static let scriptCommand = "bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/argosbx/main/argosbx.sh)"
+    static let scriptCommandWget = "bash <(wget -qO- https://raw.githubusercontent.com/yonggekkk/argosbx/main/argosbx.sh)"
+
+    /// 按命令类型选择 curl / wget 版脚本命令（与官方生成器一致）。
+    static func scriptCommand(_ config: DeployConfig) -> String {
+        config.commandType == "wget" ? scriptCommandWget : scriptCommand
+    }
 
     /// shell 单引号转义：值里的单引号换成 '\''，其余字符在单引号内都是字面量。
     static func shellQuoted(_ value: String) -> String {
@@ -97,22 +103,114 @@ enum CommandBuilder {
     /// 完整部署命令。
     static func deployCommand(_ config: DeployConfig) -> String {
         let vars = variableAssignments(config)
-        return vars.isEmpty ? scriptCommand : "\(vars) \(scriptCommand)"
+        let script = scriptCommand(config)
+        return vars.isEmpty ? script : "\(vars) \(script)"
     }
 
     /// 重置命令：变量组 + 脚本 rep（和官方生成器的 rep 快捷方式一致）。
     static func resetCommand(_ config: DeployConfig) -> String {
         let vars = variableAssignments(config)
-        return vars.isEmpty ? "\(scriptCommand) rep" : "\(vars) \(scriptCommand) rep"
+        let script = scriptCommand(config)
+        return vars.isEmpty ? "\(script) rep" : "\(vars) \(script) rep"
     }
 
     /// 维护子命令：list / res / upx / ups / upa / del。
     /// 官方生成器的做法是脚本地址后面直接跟子命令，不是 agsbx 命令。
     static func maintenanceCommand(_ subcommand: String, config: DeployConfig) -> String {
         if subcommand == "list" && (config.ippz == "4" || config.ippz == "6") {
-            return "ippz=\(shellQuoted(config.ippz)) \(scriptCommand) list"
+            return "ippz=\(shellQuoted(config.ippz)) \(scriptCommand(config)) list"
         }
-        return "\(scriptCommand) \(subcommand)"
+        return "\(scriptCommand(config)) \(subcommand)"
+    }
+}
+
+/// 把粘贴回来的一键命令反解析成部署参数（协议开关/端口/全局参数/Argo/命令类型）。
+/// 支持官方生成器与本 App 的格式：变量组在前，值可单引号、双引号或裸写，空值 = 随机。
+enum CommandParser {
+    struct Result {
+        var config: DeployConfig
+        var recognized: Int
+        var notes: [String]
+    }
+
+    static func parse(_ text: String) -> Result? {
+        // 只解析脚本部分之前的变量组，避免误认 URL 里的等号
+        var head = text
+        if let range = text.range(of: "bash <(") {
+            head = String(text[..<range.lowerBound])
+        }
+        let pattern = #"([A-Za-z_][A-Za-z0-9_]*)=('(?:[^']|'\\'')*'|"[^"]*"|[^\s]*)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsHead = head as NSString
+        var vars: [(String, String)] = []
+        for match in regex.matches(in: head, range: NSRange(location: 0, length: nsHead.length)) {
+            let key = nsHead.substring(with: match.range(at: 1))
+            var value = nsHead.substring(with: match.range(at: 2))
+            if value.count >= 2, value.hasPrefix("'"), value.hasSuffix("'") {
+                value = String(value.dropFirst().dropLast()).replacingOccurrences(of: "'\\''", with: "'")
+            } else if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+                value = String(value.dropFirst().dropLast())
+            }
+            vars.append((key, value))
+        }
+        let known: Set<String> = Set(ProtocolCatalog.all.map(\.variable)).union([
+            "warp", "uuid", "reym", "cfip", "alns", "hyjpt", "cdnym", "name", "ippz",
+            "sub", "subid", "subpt", "argo", "agqc", "agn", "agk", "oap",
+        ])
+        let recognizedVars = vars.filter { known.contains($0.0) }
+        guard !recognizedVars.isEmpty else { return nil }
+
+        var config = DeployConfig()
+        var notes: [String] = []
+        if text.contains("wget -qO-") {
+            config.commandType = "wget"
+        } else if text.contains("curl -Ls") {
+            config.commandType = "curl"
+        }
+        for (key, value) in recognizedVars {
+            if ProtocolCatalog.all.contains(where: { $0.variable == key }) {
+                config.setState(ProtocolState(enabled: true, port: value), for: key)
+                continue
+            }
+            switch key {
+            case "warp": config.warp = value
+            case "uuid": config.uuid = value
+            case "reym": config.reym = value
+            case "cfip": config.cfip = value
+            case "alns": config.alns = !value.isEmpty
+            case "hyjpt": config.hyjpt = value
+            case "cdnym": config.cdnym = value
+            case "name": config.name = value
+            case "ippz": config.ippz = value
+            case "sub": config.subEnabled = true
+            case "subid": config.subid = value; config.subEnabled = true
+            case "subpt": config.subpt = value; config.subEnabled = true
+            case "argo": config.argoMode = value
+            case "agqc": config.agqcUDP = value == "y"
+            case "agn": config.agn = value
+            case "agk": config.agk = value
+            case "oap": config.oap = !value.isEmpty
+            default: break
+            }
+        }
+        // 三个隧道协议互斥：优先保留 Argo 指定的那个，否则保留命令里第一个
+        let trio = ["vwpt", "vmpt", "vxpt"].filter { config.state(for: $0).enabled }
+        if trio.count > 1 {
+            let keep = trio.contains(config.argoMode) ? config.argoMode : trio[0]
+            for variable in trio where variable != keep {
+                config.setState(ProtocolState(enabled: false, port: ""), for: variable)
+            }
+            let title = ProtocolCatalog.all.first { $0.variable == keep }?.title ?? keep
+            notes.append("三个隧道协议互斥，已只保留 \(title)。")
+            if config.argoMode.isEmpty { config.argoMode = keep }
+        }
+        if !config.argoMode.isEmpty, !config.state(for: config.argoMode).enabled,
+           ProtocolCatalog.all.contains(where: { $0.variable == config.argoMode }) {
+            var state = config.state(for: config.argoMode)
+            state.enabled = true
+            config.setState(state, for: config.argoMode)
+        }
+        return Result(config: config, recognized: recognizedVars.count, notes: notes)
     }
 }
 

@@ -102,6 +102,9 @@ struct DeployConfig: Codable, Equatable {
     var ippz: String = ""                 // "" 自动 / "4" / "6"
     var oap: Bool = false                 // 开放所有端口（清防火墙）
 
+    // 命令类型（可选字段，兼容旧预设）：nil/"curl" 用 curl，"wget" 用 wget
+    var commandType: String? = nil
+
     func state(for variable: String) -> ProtocolState {
         protocols[variable] ?? ProtocolState()
     }

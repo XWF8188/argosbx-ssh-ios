@@ -104,6 +104,28 @@ final class CommandBuilderTests: XCTestCase {
         XCTAssertTrue(reset.contains("tupt='9000'"))
     }
 
+    // MARK: - 命令反解析
+
+    func testParsePastedCommand() {
+        let text = "vlpt=\"\" hypt='8443' uuid='abc-123' argo='vwpt' agqc='' vwpt='' bash <(wget -qO- https://raw.githubusercontent.com/yonggekkk/argosbx/main/argosbx.sh)"
+        let result = CommandParser.parse(text)
+        XCTAssertNotNil(result)
+        let config = result!.config
+        XCTAssertTrue(config.state(for: "vlpt").enabled)
+        XCTAssertEqual(config.state(for: "hypt").port, "8443")
+        XCTAssertTrue(config.state(for: "vwpt").enabled)
+        XCTAssertEqual(config.uuid, "abc-123")
+        XCTAssertEqual(config.argoMode, "vwpt")
+        XCTAssertEqual(config.commandType, "wget")
+    }
+
+    func testParseTrioMutualExclusion() {
+        let text = "vwpt='' vmpt='' argo='vmpt' bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/argosbx/main/argosbx.sh)"
+        let config = CommandParser.parse(text)!.config
+        XCTAssertTrue(config.state(for: "vmpt").enabled)
+        XCTAssertFalse(config.state(for: "vwpt").enabled)
+    }
+
     // MARK: - 链接提取
 
     func testLinkExtraction() {
