@@ -21,9 +21,17 @@ struct DeployView: View {
 
     @State private var config: DeployConfig = PresetStore.load()
     @State private var runRequest: RunRequest?
+    @State private var confirmDeploy = false
     @State private var confirmReset = false
     @State private var pendingMaintenance: PendingMaintenance?
     @State private var copiedPreview = false
+
+    private var deployConfirmMessage: String {
+        let names = ProtocolCatalog.all
+            .filter { config.state(for: $0.variable).enabled }
+            .map(\.title)
+        return "将部署到 \(server.displayName)（\(server.host)），共 \(names.count) 个协议：\(names.joined(separator: "、"))。若这台已装过 argosbx，旧节点链接可能失效。"
+    }
 
     private var problems: [String] { CommandBuilder.validate(config) }
     private var deployCommand: String { CommandBuilder.deployCommand(config) }
@@ -61,6 +69,14 @@ struct DeployView: View {
         }
         .fullScreenCover(item: $runRequest) { request in
             RunLogView(server: server, title: request.title, command: request.command)
+        }
+        .confirmationDialog("确定要一键部署吗？", isPresented: $confirmDeploy, titleVisibility: .visible) {
+            Button("开始部署") {
+                runRequest = RunRequest(title: "一键部署", command: deployCommand)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(deployConfirmMessage)
         }
         .confirmationDialog("确定要重置吗？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("重置并按当前参数重新部署", role: .destructive) {
@@ -393,7 +409,7 @@ struct DeployView: View {
                         .buttonStyle(.glass)
 
                         Button {
-                            runRequest = RunRequest(title: "一键部署", command: deployCommand)
+                            confirmDeploy = true
                         } label: {
                             Label("一键部署", systemImage: "bolt.fill")
                                 .font(.headline)
