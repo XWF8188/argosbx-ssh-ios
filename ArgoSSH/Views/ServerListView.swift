@@ -130,6 +130,9 @@ struct ServerListView: View {
                             Text(verbatim: "\(server.username)@\(server.host):\(server.port)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                                .allowsTightening(true)
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
