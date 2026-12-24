@@ -3,6 +3,37 @@ import SwiftUI
 /// Liquid Glass 主题层（iOS 26+ 原生 API）。
 /// 统一尺度：页面边距 16、卡片间距 14、卡片圆角 24、卡内边距 16。
 /// 原则：玻璃不叠玻璃——卡片是玻璃，卡内的输入框/代码块只用半透明填充，不再套 glassEffect。
+/// 显示模式：日间 / 夜间 / 跟随系统，存 AppStorage("appearance")。
+enum AppearanceMode: String, CaseIterable {
+    case system
+    case light
+    case dark
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "日间"
+        case .dark: return "夜间"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 enum GlassTheme {
     static let pagePadding: CGFloat = 16
     static let cardSpacing: CGFloat = 14

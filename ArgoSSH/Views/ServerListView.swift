@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ServerListView: View {
     @EnvironmentObject private var store: ServerStore
+    @AppStorage("appearance") private var appearance: AppearanceMode = .system
     @State private var editingServer: ServerProfile?
     @State private var isAdding = false
 
@@ -26,6 +27,17 @@ struct ServerListView: View {
             .glassPage()
             .navigationTitle("ArgoSSH")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Picker("显示模式", selection: $appearance) {
+                            ForEach(AppearanceMode.allCases, id: \.self) { mode in
+                                Label(mode.title, systemImage: mode.icon).tag(mode)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: appearance.icon)
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         isAdding = true
@@ -73,7 +85,7 @@ struct ServerListView: View {
                         Text(server.displayName)
                             .font(.headline)
                             .foregroundStyle(.primary)
-                        Text("\(server.username)@\(server.host):\(server.port)")
+                        Text(verbatim: "\(server.username)@\(server.host):\(server.port)")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }

@@ -68,7 +68,7 @@ struct DeployView: View {
 
     private var serverSection: some View {
         GlassCard(title: "服务器") {
-            LabeledContent("地址", value: "\(server.username)@\(server.host):\(server.port)")
+            LabeledContent("地址", value: "\(server.username)@\(server.host):" + String(server.port))
         }
     }
 
@@ -170,12 +170,18 @@ struct DeployView: View {
                     TextField("留空用协议名", text: $config.name)
                         .multilineTextAlignment(.trailing)
                 }
-                Picker("WARP 出站", selection: $config.warp) {
-                    ForEach(WarpOption.all) { option in
-                        Text(option.title).tag(option.value)
+                HStack(spacing: 12) {
+                    Text("WARP 出站")
+                        .fixedSize()
+                    Spacer()
+                    Picker("WARP 出站", selection: $config.warp) {
+                        ForEach(WarpOption.all) { option in
+                            Text(option.title).tag(option.value)
+                        }
                     }
+                    .labelsHidden()
+                    .tint(GlassTheme.accent)
                 }
-                .tint(GlassTheme.accent)
             }
         }
     }
@@ -215,13 +221,19 @@ struct DeployView: View {
             footer: "选哪个协议走 Argo，上面对应的协议开关也要打开。固定域名和 Token 都留空就是临时隧道，重启后域名会变。"
         ) {
             VStack(spacing: 10) {
-                Picker("Argo 隧道", selection: $config.argoMode) {
-                    Text("不开").tag("")
-                    Text("Vmess-ws 走 Argo").tag("vmpt")
-                    Text("Vless-ws-enc 走 Argo").tag("vwpt")
-                    Text("Vless-xhttp-enc 走 Argo（仅固定隧道）").tag("vxpt")
+                HStack(spacing: 12) {
+                    Text("Argo 隧道")
+                        .fixedSize()
+                    Spacer()
+                    Picker("Argo 隧道", selection: $config.argoMode) {
+                        Text("不开").tag("")
+                        Text("Vmess-ws 走 Argo").tag("vmpt")
+                        Text("Vless-ws-enc 走 Argo").tag("vwpt")
+                        Text("Vless-xhttp-enc 走 Argo（仅固定隧道）").tag("vxpt")
+                    }
+                    .labelsHidden()
+                    .tint(GlassTheme.accent)
                 }
-                .tint(GlassTheme.accent)
                 if !config.argoMode.isEmpty {
                     Toggle("UDP（QUIC）模式", isOn: $config.agqcUDP)
                         .tint(GlassTheme.accent)
@@ -244,7 +256,7 @@ struct DeployView: View {
 
     private var advancedSection: some View {
         GlassCard {
-            DisclosureGroup("高级选项") {
+            DisclosureGroup {
                 VStack(spacing: 10) {
                     labeledField("CDN 优选 cfip") {
                         TextField("留空默认优选域名", text: $config.cfip)
@@ -266,12 +278,18 @@ struct DeployView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
-                    Picker("配置导出 ippz", selection: $config.ippz) {
-                        Text("自动").tag("")
-                        Text("导出 IPv4").tag("4")
-                        Text("导出 IPv6").tag("6")
+                    HStack(spacing: 12) {
+                        Text("配置导出 ippz")
+                            .fixedSize()
+                        Spacer()
+                        Picker("配置导出 ippz", selection: $config.ippz) {
+                            Text("自动").tag("")
+                            Text("导出 IPv4").tag("4")
+                            Text("导出 IPv6").tag("6")
+                        }
+                        .labelsHidden()
+                        .tint(GlassTheme.accent)
                     }
-                    .tint(GlassTheme.accent)
                     Toggle("开放所有端口（oap）", isOn: $config.oap)
                         .tint(GlassTheme.accent)
                     if config.oap {
@@ -282,8 +300,12 @@ struct DeployView: View {
                     }
                 }
                 .padding(.top, 10)
+            } label: {
+                Text("高级选项")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
             }
-            .tint(GlassTheme.accent)
+            .tint(.primary)
         }
     }
 
@@ -365,6 +387,8 @@ struct DeployView: View {
                             confirmReset = true
                         } label: {
                             Label("重置（rep）", systemImage: "arrow.triangle.2.circlepath")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)
                         }
@@ -395,6 +419,8 @@ struct DeployView: View {
             )
         } label: {
             Label(title, systemImage: icon)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
         }
