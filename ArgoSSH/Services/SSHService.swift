@@ -161,6 +161,30 @@ enum SSHService {
         }
     }
 
+    struct StatusError: Error {
+        let message: String
+    }
+
+    /// 拉一台服务器的实时状态（CPU/内存/硬盘/网速/负载/运行时间）。
+    static func fetchStatus(server: ServerProfile, password: String) async throws -> ServerStatus {
+        var output = ""
+        for await event in run(server: server, password: password, command: ServerStatus.probeCommand) {
+            switch event {
+            case .log(let text):
+                output += text
+            case .failed(let message):
+                throw StatusError(message: message)
+            case .notice, .finished:
+                break
+            }
+        }
+        let status = ServerStatus.parse(output)
+        if status.memTotalKB == 0, status.osName.isEmpty {
+            throw StatusError(message: "没读到服务器状态，可能是系统不支持 /proc（只支持 Linux）。")
+        }
+        return status
+    }
+
     /// 把英文错误翻成大白话，并给出下一步怎么办。
     static func friendlyMessage(for error: Error, delegate: TOFUHostKeyDelegate, server: ServerProfile) -> String {
         if case .mismatched(let stored, let presented) = delegate.outcome {

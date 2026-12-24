@@ -5,6 +5,7 @@ struct ServerListView: View {
     @AppStorage("appearance") private var appearance: AppearanceMode = .system
     @State private var editingServer: ServerProfile?
     @State private var isAdding = false
+    @State private var refreshToken = 0
 
     var body: some View {
         NavigationStack {
@@ -37,6 +38,14 @@ struct ServerListView: View {
                     } label: {
                         Image(systemName: appearance.icon)
                     }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        refreshToken += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("刷新全部状态")
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -73,38 +82,44 @@ struct ServerListView: View {
     }
 
     private func serverRow(_ server: ServerProfile) -> some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                DeployView(server: server)
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "server.rack")
-                        .font(.title3)
-                        .foregroundStyle(GlassTheme.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(server.displayName)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Text(verbatim: "\(server.username)@\(server.host):\(server.port)")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                NavigationLink {
+                    DeployView(server: server)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "server.rack")
+                            .font(.title3)
+                            .foregroundStyle(GlassTheme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.displayName)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text(verbatim: "\(server.username)@\(server.host):\(server.port)")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.bold())
+                            .foregroundStyle(.tertiary)
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.bold())
-                        .foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            Button {
-                editingServer = server
-            } label: {
-                Image(systemName: "pencil")
+                Button {
+                    editingServer = server
+                } label: {
+                    Image(systemName: "pencil")
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel("编辑服务器")
             }
-            .buttonStyle(.glass)
-            .accessibilityLabel("编辑服务器")
+
+            GlassDivider()
+
+            ServerStatusSection(server: server, refreshToken: refreshToken)
         }
         .padding(GlassTheme.cardPadding)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: GlassTheme.cardRadius))

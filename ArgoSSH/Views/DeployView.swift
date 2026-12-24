@@ -32,6 +32,7 @@ struct DeployView: View {
         ScrollView {
             VStack(spacing: GlassTheme.cardSpacing) {
                 serverSection
+                statusSection
                 protocolSections
                 globalSection
                 subscriptionSection
@@ -96,6 +97,12 @@ struct DeployView: View {
     private var serverSection: some View {
         GlassCard(title: "服务器") {
             LabeledContent("地址", value: "\(server.username)@\(server.host):" + String(server.port))
+        }
+    }
+
+    private var statusSection: some View {
+        GlassCard(title: "服务器状态") {
+            ServerStatusSection(server: server, detailed: true)
         }
     }
 
