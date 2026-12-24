@@ -67,6 +67,13 @@ struct DeployView: View {
             PresetStore.save(newValue)
         }
         .onAppear {
+            // Naiveproxy 依赖域名 IP 证书 TLS：alns 没开时强制关闭，避免旧预设残留
+            if !config.alns, config.state(for: "nvpt").enabled {
+                var naive = config.state(for: "nvpt")
+                naive.enabled = false
+                naive.port = ""
+                config.setState(naive, for: "nvpt")
+            }
             commandDraft = effectiveCommand
             lastGeneratedCommand = effectiveCommand
         }
@@ -164,17 +171,20 @@ struct DeployView: View {
         let lockedByOtherArgo = Self.argoVariables.contains(option.variable)
             && !state.enabled
             && Self.argoVariables.contains { $0 != option.variable && config.state(for: $0).enabled }
+        // Naiveproxy 依赖域名 IP 证书 TLS（alns）：未开启时变灰禁用，不能手动打开；
+        // alns 开启后恢复可操作（默认关，白色），由用户手动打开才算最终开启
+        let lockedByAlns = option.variable == "nvpt" && !config.alns
         return HStack(spacing: 10) {
             Toggle(isOn: bindingEnabled(option.variable)) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(option.title)
-                    Text(option.variable)
+                    Text(lockedByAlns ? "\(option.variable) · 需先开域名 IP 证书 TLS（alns）" : option.variable)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .tint(GlassTheme.accent)
-            .disabled(lockedByOtherArgo)
+            .disabled(lockedByOtherArgo || lockedByAlns)
             if state.enabled {
                 TextField("随机端口", text: bindingPort(option.variable))
                     .keyboardType(.numberPad)
@@ -189,7 +199,7 @@ struct DeployView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(state.enabled ? GlassTheme.accent.opacity(0.14) : Color.clear)
         )
-        .opacity(lockedByOtherArgo ? 0.45 : 1)
+        .opacity(lockedByOtherArgo || lockedByAlns ? 0.45 : 1)
     }
 
     private func bindingEnabled(_ variable: String) -> Binding<Bool> {
@@ -250,17 +260,43 @@ struct DeployView: View {
             parseMessage = "没认出变量，请粘贴完整的一键命令（变量组 + bash <(...) 形式）。"
             return
         }
-        config = result.config
+        var parsedConfig = result.config
+        var extraNote = ""
+        if !parsedConfig.alns, parsedConfig.state(for: "nvpt").enabled {
+            var naive = parsedConfig.state(for: "nvpt")
+            naive.enabled = false
+            naive.port = ""
+            parsedConfig.setState(naive, for: "nvpt")
+            extraNote = "Naiveproxy 需要域名 IP 证书 TLS（alns），命令里没开 alns，已自动关闭 Naiveproxy。"
+        }
+        config = parsedConfig
         repMode = commandDraft.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(" rep")
         // 应用后预览框同步为重新生成的规范命令
-        let regenerated = CommandBuilder.deployCommand(result.config) + (repMode ? " rep" : "")
+        let regenerated = CommandBuilder.deployCommand(parsedConfig) + (repMode ? " rep" : "")
         commandDraft = regenerated
         lastGeneratedCommand = regenerated
         var message = "已解析 \(result.recognized) 个变量，协议开关和参数已按命令打开并保存。"
         if !result.notes.isEmpty {
             message += result.notes.joined()
         }
+        message += extraNote
         parseMessage = message
+    }
+
+    /// alns 关闭时 Naiveproxy 一并关闭并变灰；开启后 Naiveproxy 恢复可手动开启（不自动打开）。
+    private var alnsBinding: Binding<Bool> {
+        Binding(
+            get: { config.alns },
+            set: { newValue in
+                config.alns = newValue
+                if !newValue, config.state(for: "nvpt").enabled {
+                    var naive = config.state(for: "nvpt")
+                    naive.enabled = false
+                    naive.port = ""
+                    config.setState(naive, for: "nvpt")
+                }
+            }
+        )
     }
 
     private var commandTypeBinding: Binding<String> {
@@ -423,7 +459,7 @@ struct DeployView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
-                    Toggle("域名 IP 证书 TLS（alns）", isOn: $config.alns)
+                    Toggle("域名 IP 证书 TLS（alns）", isOn: alnsBinding)
                         .tint(GlassTheme.accent)
                     labeledField("HY2 端口跳跃 hyjpt") {
                         TextField("如 20000:30000", text: $config.hyjpt)
