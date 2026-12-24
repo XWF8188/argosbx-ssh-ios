@@ -238,12 +238,84 @@ enum LinkExtractor {
             while let last = link.last, "，。；、,.);".contains(last) {
                 link.removeLast()
             }
-            // 脚本地址本身不是节点链接，过滤掉
-            if link.contains("raw.githubusercontent.com/yonggekkk/argosbx") { continue }
+            // 脚本/生成器/证书脚本等说明链接不是节点，过滤掉
+            if link.contains("raw.githubusercontent.com") { continue }
+            if link.contains("yonggekkk.github.io") { continue }
+            if link.contains("github.com/yonggekkk") { continue }
+            if link.hasSuffix(".sh") { continue }
+            // http(s) 只保留订阅类链接（含 sub 或 txt/json/yaml 结尾）
+            if link.hasPrefix("http://") || link.hasPrefix("https://") {
+                let lower = link.lowercased()
+                let isSubscription = lower.contains("sub")
+                    || lower.hasSuffix(".txt") || lower.hasSuffix(".json")
+                    || lower.hasSuffix(".yaml") || lower.hasSuffix(".yml")
+                if !isSubscription { continue }
+            }
             if seen.insert(link).inserted {
                 found.append(link)
             }
         }
         return found
+    }
+
+    /// 给链接生成注释：协议 · 端口（443/80/自定义）· 传输/安全 · 节点名；订阅标文件名。
+    static func annotate(_ link: String) -> String {
+        if link.hasPrefix("http://") || link.hasPrefix("https://") {
+            let components = URLComponents(string: link)
+            let file = components?.path.split(separator: "/").last.map(String.init) ?? ""
+            let kind: String
+            switch file.lowercased() {
+            case "jhsub.txt": kind = "聚合订阅"
+            case "sbox.json": kind = "Sing-box 订阅"
+            case "clash.yaml", "clash.yml": kind = "Clash 订阅"
+            default: kind = "订阅链接"
+            }
+            var parts = [kind]
+            if let port = components?.port { parts.append("端口 \(port)") }
+            if !file.isEmpty { parts.append(file) }
+            return parts.joined(separator: " · ")
+        }
+
+        let scheme = link.components(separatedBy: "://").first?.lowercased() ?? ""
+        let protocolNames = [
+            "vless": "VLESS", "vmess": "VMess", "hysteria2": "Hysteria2", "hy2": "Hysteria2",
+            "tuic": "TUIC", "anytls": "AnyTLS", "ss": "Shadowsocks", "socks5": "Socks5",
+            "socks": "Socks5", "snell": "Snell", "naive+https": "NaiveProxy", "trojan": "Trojan",
+        ]
+        var parts = [protocolNames[scheme] ?? scheme.uppercased()]
+
+        if scheme == "vmess" {
+            // vmess 是 base64 JSON，端口和名称在里面
+            let payload = String(link.dropFirst("vmess://".count))
+            if let data = Data(base64Encoded: payload),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let port = json["port"] { parts.append("端口 \(port)") }
+                if let net = json["net"] as? String, !net.isEmpty { parts.append(net) }
+                if let host = json["host"] as? String,
+                   host.contains("trycloudflare") || host.contains("cfargotunnel") {
+                    parts.append("Argo 隧道")
+                }
+                if let ps = json["ps"] as? String, !ps.isEmpty { parts.append(ps) }
+            }
+            return parts.joined(separator: " · ")
+        }
+
+        let components = URLComponents(string: link)
+        if let port = components?.port {
+            parts.append(port == 443 || port == 80 ? "\(port) 端口" : "端口 \(port)")
+        }
+        let query = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).compactMap { item in
+            item.value.map { (item.name.lowercased(), $0) }
+        })
+        if let type = query["type"], !type.isEmpty { parts.append(type) }
+        if let security = query["security"], !security.isEmpty { parts.append(security) }
+        let hostText = [components?.host ?? "", query["host"] ?? "", query["sni"] ?? ""].joined(separator: " ")
+        if hostText.contains("trycloudflare") || hostText.contains("cfargotunnel") {
+            parts.append("Argo 隧道")
+        }
+        if let fragment = components?.fragment, !fragment.isEmpty {
+            parts.append(fragment.removingPercentEncoding ?? fragment)
+        }
+        return parts.joined(separator: " · ")
     }
 }

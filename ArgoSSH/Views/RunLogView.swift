@@ -116,10 +116,16 @@ struct RunLogView: View {
                                     Image(systemName: "doc.on.doc")
                                         .font(.caption)
                                         .foregroundStyle(GlassTheme.accent)
-                                    Text(link)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .multilineTextAlignment(.leading)
-                                        .foregroundStyle(.primary)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(LinkExtractor.annotate(link))
+                                            .font(.caption.bold())
+                                            .foregroundStyle(GlassTheme.accent)
+                                            .multilineTextAlignment(.leading)
+                                        Text(link)
+                                            .font(.system(.caption, design: .monospaced))
+                                            .multilineTextAlignment(.leading)
+                                            .foregroundStyle(.primary)
+                                    }
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, 12)

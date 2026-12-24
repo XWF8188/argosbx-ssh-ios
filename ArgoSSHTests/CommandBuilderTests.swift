@@ -143,4 +143,19 @@ final class CommandBuilderTests: XCTestCase {
         XCTAssertTrue(links.contains { $0.hasPrefix("hysteria2://") })
         XCTAssertTrue(links.contains { $0.contains("/sub/") })
     }
+
+    func testLinkFilteringAndAnnotation() {
+        let output = """
+        生成器 https://yonggekkk.github.io/argosbx/
+        证书 https://raw.githubusercontent.com/yonggekkk/acme-yg/main/acme.sh
+        vless://uuid@host:443?security=reality&type=tcp#vl-reality
+        vless://uuid@host:80?type=ws#vl-ws
+        http://1.2.3.4:55120/abc/jhsub.txt
+        """
+        let links = LinkExtractor.extract(from: output)
+        XCTAssertEqual(links.count, 3)
+        XCTAssertTrue(LinkExtractor.annotate(links[0]).contains("443 端口"))
+        XCTAssertTrue(LinkExtractor.annotate(links[1]).contains("80 端口"))
+        XCTAssertTrue(LinkExtractor.annotate(links[2]).contains("聚合订阅"))
+    }
 }
