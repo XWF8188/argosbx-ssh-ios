@@ -6,6 +6,7 @@ struct ServerListView: View {
     @State private var editingServer: ServerProfile?
     @State private var isAdding = false
     @State private var refreshToken = 0
+    @State private var pendingDelete: ServerProfile?
 
     var body: some View {
         NavigationStack {
@@ -68,6 +69,24 @@ struct ServerListView: View {
             .sheet(item: $editingServer) { server in
                 ServerEditView(server: server, isNew: false)
             }
+            .confirmationDialog(
+                "删除这台 VPS？",
+                isPresented: Binding(
+                    get: { pendingDelete != nil },
+                    set: { if !$0 { pendingDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    if let server = pendingDelete {
+                        store.delete(server)
+                    }
+                    pendingDelete = nil
+                }
+                Button("取消", role: .cancel) { pendingDelete = nil }
+            } message: {
+                Text("只删 App 里保存的这台服务器和它的 SSH 密码，不影响 VPS 本身和上面已部署的节点。")
+            }
         }
     }
 
@@ -128,6 +147,15 @@ struct ServerListView: View {
                 }
                 .buttonStyle(.glass)
                 .accessibilityLabel("编辑服务器")
+
+                Button(role: .destructive) {
+                    pendingDelete = server
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel("删除服务器")
             }
 
             GlassDivider()
@@ -143,7 +171,7 @@ struct ServerListView: View {
                 Label("编辑", systemImage: "pencil")
             }
             Button(role: .destructive) {
-                store.delete(server)
+                pendingDelete = server
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -159,6 +187,7 @@ struct ServerEditView: View {
     @State private var portText: String
     @State private var password: String
     @State private var errorMessage: String?
+    @State private var showDeleteConfirm = false
 
     private let isNew: Bool
 
@@ -208,6 +237,18 @@ struct ServerEditView: View {
                         }
                     }
 
+                    if !isNew {
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label("删除这台 VPS", systemImage: "trash")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.glass)
+                        .foregroundStyle(.red)
+                    }
+
                     if let errorMessage {
                         GlassCard {
                             Label(errorMessage, systemImage: "exclamationmark.triangle")
@@ -221,6 +262,15 @@ struct ServerEditView: View {
             .glassPage()
             .navigationTitle(isNew ? "添加服务器" : "编辑服务器")
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("删除这台 VPS？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    store.delete(draft)
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只删 App 里保存的这台服务器和它的 SSH 密码，不影响 VPS 本身和上面已部署的节点。")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
