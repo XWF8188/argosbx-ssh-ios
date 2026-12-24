@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// 服务器实时状态区：打开自动 SSH 拉一次，点刷新按钮重拉。
-/// 首页卡片和部署页共用。refreshToken 变化时也会重拉（首页一键刷新全部）。
+/// 服务器实时状态区：App 在前台时每 5 秒自动 SSH 拉一次，
+/// 切到桌面/后台立即停（不常驻、省电），回前台自动恢复并立即刷一次。
+/// 首页卡片和部署页共用。refreshToken 变化时也会立即重拉（首页一键刷新全部）。
 struct ServerStatusSection: View {
     let server: ServerProfile
     var refreshToken: Int = 0
     var detailed: Bool = false
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var status: ServerStatus?
     @State private var errorMessage: String?
     @State private var loading = false
@@ -63,8 +65,17 @@ struct ServerStatusSection: View {
                 }
             }
         }
-        .task(id: refreshToken + localToken) {
-            await load()
+        .task(id: "\(refreshToken + localToken)-\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                let start = ContinuousClock.now
+                await load()
+                let elapsed = ContinuousClock.now - start
+                let wait = Duration.seconds(5) - elapsed
+                if wait > .zero {
+                    try? await Task.sleep(for: wait)
+                }
+            }
         }
     }
 
