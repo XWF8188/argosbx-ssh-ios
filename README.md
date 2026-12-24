@@ -90,3 +90,26 @@ ArgoSSHTests/ 单元测试
 project.yml   XcodeGen 工程定义
 .github/workflows/build-ipa.yml  CI 编译未签名 IPA
 ```
+
+## 致谢
+
+感谢 [yonggekkk](https://github.com/yonggekkk) 开发并维护开源项目
+[argosbx](https://github.com/yonggekkk/argosbx)，本 App 的一键部署功能
+正是基于该项目提供的脚本与协议变量体系实现的。
+
+ArgoSSH 只是一个 iOS 端的 SSH 部署工具：它负责保存服务器信息、生成部署命令，
+并通过 SSH 在用户自己的 VPS 上执行上游脚本；App 本身不包含、不分发 argosbx 脚本，
+每次部署时从上游仓库实时获取。
+
+本项目与上游作者无隶属关系，也未获得其背书；部署与使用过程中遇到的问题，
+请先查阅上游项目文档。
+
+## Acknowledgements
+
+Special thanks to [yonggekkk](https://github.com/yonggekkk) for creating and
+maintaining the open-source [argosbx](https://github.com/yonggekkk/argosbx) project,
+on whose script and protocol variables this app's one-click deployment is based.
+
+ArgoSSH is merely an iOS SSH deployment tool. It does not bundle or redistribute
+the argosbx script; the script is fetched from the upstream repository at deploy time.
+This project is not affiliated with or endorsed by the upstream author.
