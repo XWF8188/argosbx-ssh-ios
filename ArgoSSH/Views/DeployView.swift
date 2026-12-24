@@ -23,6 +23,8 @@ struct DeployView: View {
     @State private var runRequest: RunRequest?
     @State private var confirmDeploy = false
     @State private var repMode = false
+    @State private var confirmResetParams = false
+    @State private var showToken = false
     @State private var pendingMaintenance: PendingMaintenance?
     @State private var copiedPreview = false
     @State private var commandDraft = ""
@@ -86,6 +88,19 @@ struct DeployView: View {
         } message: {
             Text(deployConfirmMessage)
         }
+        .confirmationDialog("确定要重置参数吗？", isPresented: $confirmResetParams, titleVisibility: .visible) {
+            Button("重置到初始命令", role: .destructive) {
+                config = DeployConfig()
+                repMode = false
+                commandDraft = CommandBuilder.deployCommand(DeployConfig())
+                lastGeneratedCommand = commandDraft
+                parseMessage = nil
+                copiedPreview = false
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("协议开关、端口和全部参数恢复初始状态，命令代码回到初始样子。服务器列表和 SSH 密码不受影响。")
+        }
         .confirmationDialog(
             pendingMaintenance.map { "确定要\($0.title)吗？" } ?? "",
             isPresented: Binding(
@@ -145,6 +160,10 @@ struct DeployView: View {
 
     private func protocolRow(_ option: ProtocolOption) -> some View {
         let state = config.state(for: option.variable)
+        // 三个隧道协议互斥：一个打开时另外两个变灰禁用，关掉当前才恢复
+        let lockedByOtherArgo = Self.argoVariables.contains(option.variable)
+            && !state.enabled
+            && Self.argoVariables.contains { $0 != option.variable && config.state(for: $0).enabled }
         return HStack(spacing: 10) {
             Toggle(isOn: bindingEnabled(option.variable)) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -155,6 +174,7 @@ struct DeployView: View {
                 }
             }
             .tint(GlassTheme.accent)
+            .disabled(lockedByOtherArgo)
             if state.enabled {
                 TextField("随机端口", text: bindingPort(option.variable))
                     .keyboardType(.numberPad)
@@ -169,6 +189,7 @@ struct DeployView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(state.enabled ? GlassTheme.accent.opacity(0.14) : Color.clear)
         )
+        .opacity(lockedByOtherArgo ? 0.45 : 1)
     }
 
     private func bindingEnabled(_ variable: String) -> Binding<Bool> {
@@ -360,8 +381,24 @@ struct DeployView: View {
                             .autocorrectionDisabled()
                     }
                     labeledField("固定 Token agk") {
-                        SecureField("ey 开头的 Token", text: $config.agk)
-                            .multilineTextAlignment(.trailing)
+                        HStack(spacing: 8) {
+                            if showToken {
+                                TextField("ey 开头的 Token", text: $config.agk)
+                                    .multilineTextAlignment(.trailing)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            } else {
+                                SecureField("ey 开头的 Token", text: $config.agk)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                            Button {
+                                showToken.toggle()
+                            } label: {
+                                Image(systemName: showToken ? "eye.slash" : "eye")
+                            }
+                            .buttonStyle(.glass)
+                            .accessibilityLabel(showToken ? "隐藏 Token" : "显示 Token（可用第三方输入法）")
+                        }
                     }
                 }
             }
@@ -444,6 +481,13 @@ struct DeployView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 170)
+                    Button(role: .destructive) {
+                        confirmResetParams = true
+                    } label: {
+                        Label("重置", systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.glass)
+                    .tint(.orange)
                 }
                 TextField("部署命令", text: $commandDraft, axis: .vertical)
                     .font(.system(.footnote, design: .monospaced))
