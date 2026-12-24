@@ -10,17 +10,24 @@ struct ServerListView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if store.servers.isEmpty {
-                    emptyState
-                        .padding(.top, 60)
-                } else {
-                    GlassEffectContainer(spacing: GlassTheme.cardSpacing) {
-                        VStack(spacing: GlassTheme.cardSpacing) {
-                            ForEach(store.servers) { server in
-                                serverRow(server)
+                VStack(spacing: GlassTheme.cardSpacing) {
+                    if store.servers.isEmpty {
+                        emptyState
+                            .padding(.top, 60)
+                    } else {
+                        GlassEffectContainer(spacing: GlassTheme.cardSpacing) {
+                            VStack(spacing: GlassTheme.cardSpacing) {
+                                ForEach(store.servers) { server in
+                                    serverRow(server)
+                                }
                             }
                         }
                     }
+                    Text(versionText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 4)
                 }
             }
             .padding(.horizontal, GlassTheme.pagePadding)
@@ -62,6 +69,12 @@ struct ServerListView: View {
                 ServerEditView(server: server, isNew: false)
             }
         }
+    }
+
+    private var versionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return "ArgoSSH v\(version) (\(build))"
     }
 
     private var emptyState: some View {

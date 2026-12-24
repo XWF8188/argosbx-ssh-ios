@@ -22,7 +22,7 @@ struct DeployView: View {
     @State private var config: DeployConfig = PresetStore.load()
     @State private var runRequest: RunRequest?
     @State private var confirmDeploy = false
-    @State private var confirmReset = false
+    @State private var repMode = false
     @State private var pendingMaintenance: PendingMaintenance?
     @State private var copiedPreview = false
     @State private var commandDraft = ""
@@ -33,11 +33,14 @@ struct DeployView: View {
         let names = ProtocolCatalog.all
             .filter { config.state(for: $0.variable).enabled }
             .map(\.title)
-        return "将部署到 \(server.displayName)（\(server.host)），共 \(names.count) 个协议：\(names.joined(separator: "、"))。若这台已装过 argosbx，旧节点链接可能失效。"
+        let base = "将部署到 \(server.displayName)（\(server.host)），共 \(names.count) 个协议：\(names.joined(separator: "、"))。若这台已装过 argosbx，旧节点链接可能失效。"
+        return repMode ? base + "本次命令末尾带 rep，按新变量调整并更新脚本。" : base
     }
 
     private var problems: [String] { CommandBuilder.validate(config) }
     private var deployCommand: String { CommandBuilder.deployCommand(config) }
+    /// 实际执行/预览的命令：repMode 时命令末尾多出 rep（调整并更新）
+    private var effectiveCommand: String { repMode ? deployCommand + " rep" : deployCommand }
 
     var body: some View {
         ScrollView {
@@ -62,10 +65,10 @@ struct DeployView: View {
             PresetStore.save(newValue)
         }
         .onAppear {
-            commandDraft = deployCommand
-            lastGeneratedCommand = deployCommand
+            commandDraft = effectiveCommand
+            lastGeneratedCommand = effectiveCommand
         }
-        .onChange(of: deployCommand) { _, newCommand in
+        .onChange(of: effectiveCommand) { _, newCommand in
             // 用户没改过预览框时，开关变化自动同步；改过/粘贴过则保留，等解析应用
             if commandDraft == lastGeneratedCommand {
                 commandDraft = newCommand
@@ -75,21 +78,13 @@ struct DeployView: View {
         .fullScreenCover(item: $runRequest) { request in
             RunLogView(server: server, title: request.title, command: request.command)
         }
-        .confirmationDialog("确定要一键部署吗？", isPresented: $confirmDeploy, titleVisibility: .visible) {
-            Button("开始部署") {
-                runRequest = RunRequest(title: "一键部署", command: deployCommand)
+        .confirmationDialog(repMode ? "确定要调整并更新吗？" : "确定要一键部署吗？", isPresented: $confirmDeploy, titleVisibility: .visible) {
+            Button(repMode ? "开始调整并更新（rep）" : "开始部署") {
+                runRequest = RunRequest(title: repMode ? "调整并更新（rep）" : "一键部署", command: effectiveCommand)
             }
             Button("取消", role: .cancel) {}
         } message: {
             Text(deployConfirmMessage)
-        }
-        .confirmationDialog("确定要调整并更新吗？", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("按当前参数调整并更新（rep）", role: .destructive) {
-                runRequest = RunRequest(title: "调整并更新（rep）", command: CommandBuilder.resetCommand(config))
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("会按上面选的协议和参数重新生成节点并更新脚本；端口留空随机、UUID 留空沿用原来的，旧节点链接可能失效。所有变量设置完成后再执行。")
         }
         .confirmationDialog(
             pendingMaintenance.map { "确定要\($0.title)吗？" } ?? "",
@@ -235,8 +230,9 @@ struct DeployView: View {
             return
         }
         config = result.config
+        repMode = commandDraft.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(" rep")
         // 应用后预览框同步为重新生成的规范命令
-        let regenerated = CommandBuilder.deployCommand(result.config)
+        let regenerated = CommandBuilder.deployCommand(result.config) + (repMode ? " rep" : "")
         commandDraft = regenerated
         lastGeneratedCommand = regenerated
         var message = "已解析 \(result.recognized) 个变量，协议开关和参数已按命令打开并保存。"
@@ -463,7 +459,7 @@ struct DeployView: View {
                     .foregroundStyle(Color.white.opacity(0.92))
                     .tint(.cyan)
 
-                if commandDraft != deployCommand {
+                if commandDraft != effectiveCommand {
                     GlassEffectContainer(spacing: 10) {
                         HStack(spacing: 10) {
                             Button {
@@ -477,7 +473,7 @@ struct DeployView: View {
                             .tint(GlassTheme.accent)
 
                             Button {
-                                commandDraft = deployCommand
+                                commandDraft = effectiveCommand
                                 parseMessage = nil
                             } label: {
                                 Label("恢复生成命令", systemImage: "arrow.uturn.backward")
@@ -510,7 +506,7 @@ struct DeployView: View {
                 GlassEffectContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         Button {
-                            UIPasteboard.general.string = deployCommand
+                            UIPasteboard.general.string = effectiveCommand
                             copiedPreview = true
                         } label: {
                             Label(copiedPreview ? "已复制" : "复制命令", systemImage: "doc.on.doc")
@@ -555,10 +551,10 @@ struct DeployView: View {
                                           confirm: "会把服务器上的 Sing-box 内核更新到最新版，更新时节点会短暂中断。")
                         maintenanceButton("更新 Argo 内核", "upa", icon: "arrow.up.circle",
                                           confirm: "会把服务器上的 Argo（cloudflared）更新到最新版，临时隧道域名可能会变。")
-                        Button(role: .destructive) {
-                            confirmReset = true
+                        Button {
+                            repMode.toggle()
                         } label: {
-                            Label("调整并更新（rep）", systemImage: "arrow.triangle.2.circlepath")
+                            Label(repMode ? "已加 rep（再点取消）" : "调整并更新（rep）", systemImage: "arrow.triangle.2.circlepath")
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                                 .frame(maxWidth: .infinity)
