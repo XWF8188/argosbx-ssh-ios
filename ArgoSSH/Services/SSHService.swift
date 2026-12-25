@@ -113,6 +113,10 @@ enum SSHService {
                     hostKeyValidator: .custom(delegate)
                 )
                 settings.connectTimeout = .seconds(20)
+                // 启用全部算法（含 AES-CTR、DH group14、RSA 主机密钥等兼容项）：
+                // 有些服务器 SSH 配置只提供这些，默认集会 keyExchangeNegotiationFailure。
+                // 协商优先选现代算法，兼容项只在服务器别无选择时才用上。
+                settings.algorithms = .all
 
                 var client: SSHClient?
                 do {
