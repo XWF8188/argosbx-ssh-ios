@@ -1,1 +1,1 @@
-{"devDependencies":{"@tauri-apps/cli":"^2"},"name":"argossh-windows","private":true,"scripts":{"tauri":"tauri"},"version":"1.1.27"}
+{"devDependencies":{"@tauri-apps/cli":"^2"},"name":"argossh-windows","private":true,"scripts":{"tauri":"tauri"},"version":"1.1.28"}

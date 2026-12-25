@@ -36,6 +36,7 @@ struct DeployView: View {
     @State private var commandDraft = ""
     @State private var lastGeneratedCommand = ""
     @State private var parseMessage: String?
+    @State private var loadedServerID: UUID?
 
     private var deployConfirmMessage: String {
         let names = ProtocolCatalog.all
@@ -83,17 +84,18 @@ struct DeployView: View {
         .navigationTitle(server.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: config) { _, newValue in
+            // 页面状态还没按本台服务器载入时不保存，防止复用的旧状态串写到新服务器
+            guard loadedServerID == server.id else { return }
             PresetStore.save(newValue, server: server)
         }
         .onDisappear {
+            guard loadedServerID == server.id else { return }
             PresetStore.save(config, server: server)
         }
         .onAppear {
-            // 当前是空配置但存有预设时重新载入，防止页面状态被初始化覆盖
-            if config.enabledVariables.isEmpty {
-                let saved = PresetStore.load(server: server)
-                if !saved.enabledVariables.isEmpty { config = saved }
-            }
+            // 每次进入都按本台服务器重新载入预设，绝不沿用上一台的页面状态
+            config = PresetStore.load(server: server)
+            loadedServerID = server.id
             // Naiveproxy 依赖域名 IP 证书 TLS：预设里有 Naiveproxy 就把 alns 补开，
             // 不能反过来关协议（查看节点恢复的命令可能只有 Naiveproxy，关掉就变空命令）
             if !config.alns, config.state(for: "nvpt").enabled {
