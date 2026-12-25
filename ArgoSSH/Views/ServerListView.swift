@@ -59,14 +59,6 @@ struct ServerListView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        refreshToken += 1
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("刷新全部状态")
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
                         isAdding = true
                     } label: {
                         Image(systemName: "plus")
