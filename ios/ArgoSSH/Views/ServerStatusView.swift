@@ -21,6 +21,7 @@ struct ServerStatusSection: View {
                     StatusRing(label: "CPU", percent: status.cpuPercent, colors: [.blue, .cyan])
                     StatusRing(label: "内存", percent: status.memPercent, colors: [.purple, .pink])
                     StatusRing(label: "硬盘", percent: status.diskPercent, colors: [.pink, .orange])
+                    Spacer()
                     VStack(alignment: .leading, spacing: 3) {
                         Text("↑ \(ServerStatus.formatBytes(status.netTxBytesPerSec))/s")
                             .font(.subheadline.bold())
