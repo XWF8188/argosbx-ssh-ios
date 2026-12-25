@@ -7,6 +7,7 @@ struct ServerListView: View {
     @State private var isAdding = false
     @State private var refreshToken = 0
     @State private var pendingDelete: ServerProfile?
+    @State private var isReordering = false
 
     var body: some View {
         NavigationStack {
@@ -46,6 +47,15 @@ struct ServerListView: View {
                     } label: {
                         Image(systemName: appearance.icon)
                     }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        withAnimation { isReordering.toggle() }
+                    } label: {
+                        Image(systemName: isReordering ? "checkmark" : "arrow.up.arrow.down")
+                    }
+                    .accessibilityLabel(isReordering ? "完成排序" : "服务器排序")
+                    .disabled(store.servers.count < 2)
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -142,6 +152,26 @@ struct ServerListView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                if isReordering {
+                    let index = store.servers.firstIndex(where: { $0.id == server.id }) ?? 0
+                    Button {
+                        withAnimation { store.move(server, by: -1) }
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(index == 0)
+                    .accessibilityLabel("上移")
+                    Button {
+                        withAnimation { store.move(server, by: 1) }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(index == store.servers.count - 1)
+                    .accessibilityLabel("下移")
+                }
 
                 Button {
                     editingServer = server

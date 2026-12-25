@@ -49,6 +49,15 @@ final class ServerStore: ObservableObject {
         save()
     }
 
+    /// 主页排序：把服务器上移/下移一位并持久化
+    func move(_ server: ServerProfile, by offset: Int) {
+        guard let index = servers.firstIndex(where: { $0.id == server.id }) else { return }
+        let target = index + offset
+        guard servers.indices.contains(target) else { return }
+        servers.swapAt(index, target)
+        save()
+    }
+
     func delete(_ server: ServerProfile) {
         servers.removeAll { $0.id == server.id }
         KeychainStore.deletePassword(for: server.id)

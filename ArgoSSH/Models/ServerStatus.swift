@@ -28,6 +28,7 @@ struct ServerStatus: Equatable {
 
     /// 采集命令：读两次 /proc/stat 和 /proc/net/dev（间隔 1 秒）算 CPU% 和网速，
     /// 其余一次读完。纯 sh 语法，Alpine/Debian/Ubuntu 都能跑，不装任何东西。
+    /// net 用 printf %.0f：Debian 的 mawk 对大累计字节数默认科学计数法输出，解析会失败变 0。
     static let probeCommand = """
     os=$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")
     [ -z "$os" ] && os=$(uname -sr)
@@ -38,10 +39,10 @@ struct ServerStatus: Equatable {
     awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{print "mem=" t " " a}' /proc/meminfo
     df -Pk / | awk 'NR==2{print "disk=" $2 " " $3}'
     echo "cpu1=$(head -1 /proc/stat)"
-    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{print "net1=" rx " " tx}' /proc/net/dev
+    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "net1=%.0f %.0f\n", rx, tx}' /proc/net/dev
     sleep 1
     echo "cpu2=$(head -1 /proc/stat)"
-    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{print "net2=" rx " " tx}' /proc/net/dev
+    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "net2=%.0f %.0f\n", rx, tx}' /proc/net/dev
     """
 
     /// 解析 probeCommand 的 key=value 输出。缺字段时对应值保持 0，不报错。
