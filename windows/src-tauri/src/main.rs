@@ -120,7 +120,7 @@ impl russh::client::Handler for TofuHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh::keys::PublicKey,
+        server_public_key: &ssh_key::PublicKey,
     ) -> Result<bool, Self::Error> {
         let openssh = server_public_key.to_openssh().unwrap_or_default();
         let fp = server_public_key
@@ -210,7 +210,7 @@ async fn ssh_connect(state: &AppState, server: &ServerArg) -> Result<SshSession,
         .authenticate_password(&server.username, &password)
         .await
         .map_err(|e| format!("SSH 认证出错：{}", e))?;
-    if !auth.success() {
+    if !auth {
         return Err("密码不对，登录被拒绝。检查用户名和密码（编辑服务器可改）。".to_string());
     }
 
