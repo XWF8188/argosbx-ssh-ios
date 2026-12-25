@@ -740,3 +740,12 @@ $("log-disconnect").addEventListener("click", async () => {
     localStorage.setItem("argossh.sidebarWidth", String(parseInt(sidebar.style.width, 10) || 560));
   });
 })();
+
+// 自定义标题栏（无边框，光晕通顶，同 Muse 桌面端效果）
+(function () {
+  const w = window.__TAURI__ && window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow();
+  if (!w) return;
+  document.getElementById("tb-min").addEventListener("click", () => w.minimize());
+  document.getElementById("tb-max").addEventListener("click", () => w.toggleMaximize());
+  document.getElementById("tb-close").addEventListener("click", () => w.close());
+})();

@@ -3,11 +3,19 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ArgoSSH 1.1.21</title>
+<title>ArgoSSH 1.1.22</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div class="halo"></div>
+<div class="titlebar" data-tauri-drag-region>
+  <span class="tb-title" data-tauri-drag-region>ArgoSSH 1.1.22</span>
+  <div class="tb-btns">
+    <button id="tb-min" title="最小化">−</button>
+    <button id="tb-max" title="最大化/还原">▢</button>
+    <button id="tb-close" class="tb-close" title="关闭">✕</button>
+  </div>
+</div>
 <div class="layout">
   <!-- 左：服务器列表 -->
   <aside class="sidebar">
@@ -20,7 +28,7 @@
       </div>
     </header>
     <div id="server-list" class="server-list"></div>
-    <footer class="side-foot">ArgoSSH v1.1.21</footer>
+    <footer class="side-foot">ArgoSSH v1.1.22</footer>
   </aside>
   <div class="splitter" id="splitter" title="拖动调整左右宽度"></div>
 
