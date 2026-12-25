@@ -289,6 +289,7 @@ struct DeployView: View {
             extraNote = "Naiveproxy 需要域名 IP 证书 TLS（alns），命令里没开 alns，已自动关闭 Naiveproxy。"
         }
         config = parsedConfig
+        PresetStore.save(parsedConfig, serverID: server.id)
         repMode = commandDraft.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(" rep")
         // 应用后预览框同步为重新生成的规范命令
         let regenerated = CommandBuilder.deployCommand(parsedConfig) + (repMode ? " rep" : "")
@@ -315,6 +316,7 @@ struct DeployView: View {
         // 保留当前命令类型选择（curl/wget 是本机偏好，不被服务器旧命令覆盖）
         parsedConfig.commandType = config.commandType
         config = parsedConfig
+        PresetStore.save(parsedConfig, serverID: server.id)
         repMode = recovered.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(" rep")
         commandDraft = recovered
         lastGeneratedCommand = recovered

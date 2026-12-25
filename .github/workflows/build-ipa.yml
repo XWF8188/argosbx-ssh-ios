@@ -22,6 +22,16 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Run unit tests
+        run: |
+          SIM_ID=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | grep -oE "[0-9A-F-]{36}")
+          echo "simulator: $SIM_ID"
+          xcodebuild test \
+            -project ArgoSSH.xcodeproj \
+            -scheme ArgoSSH \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            CODE_SIGNING_ALLOWED=NO
+
       - name: Archive (no signing)
         run: |
           xcodebuild archive \
