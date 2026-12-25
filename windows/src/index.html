@@ -9,12 +9,13 @@
 <body>
 <div class="halo"></div>
 <div class="titlebar" data-tauri-drag-region>
-  <span class="tb-title" data-tauri-drag-region>ArgoSSH 1.1.22</span>
-  <div class="tb-btns">
-    <button id="tb-min" title="最小化">−</button>
-    <button id="tb-max" title="最大化/还原">▢</button>
-    <button id="tb-close" class="tb-close" title="关闭">✕</button>
+  <div class="tb-lights">
+    <button id="tb-close" class="light red" title="关闭"></button>
+    <button id="tb-min" class="light yellow" title="最小化"></button>
+    <button id="tb-max" class="light green" title="最大化/还原"></button>
   </div>
+  <span class="tb-title" data-tauri-drag-region>ArgoSSH 1.1.22</span>
+  <span class="tb-spacer" data-tauri-drag-region></span>
 </div>
 <div class="layout">
   <!-- 左：服务器列表 -->
