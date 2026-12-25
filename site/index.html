@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ArgoSSH — iOS / Windows 双端一键部署 argosbx 节点</title>
+<meta name="description" content="ArgoSSH：iOS / Windows 双端一键部署 argosbx 节点，SSH 执行 + Liquid Glass UI。">
+<link rel="icon" href="icon.png">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#14142a;min-height:100vh;
+background:linear-gradient(135deg,#cfe4ff 0%,#e6d9ff 35%,#ffd9ec 65%,#c9f2ff 100%);padding:48px 20px}
+.wrap{max-width:860px;margin:0 auto}
+.hero{text-align:center;padding:48px 24px;background:rgba(255,255,255,.45);backdrop-filter:blur(18px);
+border:1px solid rgba(255,255,255,.65);border-radius:28px;box-shadow:0 18px 50px rgba(80,60,180,.18)}
+.hero img{width:120px;height:120px;border-radius:28px;box-shadow:0 12px 30px rgba(60,40,160,.3)}
+h1{font-size:44px;margin:20px 0 8px}
+.sub{font-size:18px;color:#3c3c5e}
+.btns{margin-top:28px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;padding:13px 26px;border-radius:999px;background:#6d4bd8;color:#fff;
+text-decoration:none;font-weight:700;box-shadow:0 8px 22px rgba(109,75,216,.4)}
+.btn.ghost{background:rgba(255,255,255,.65);color:#4a2fb8}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:20px}
+.card{background:rgba(255,255,255,.45);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.65);
+border-radius:22px;padding:22px}
+.card h3{margin-bottom:8px}
+.card p{color:#3c3c5e;line-height:1.65;font-size:15px}
+.foot{text-align:center;margin-top:28px;color:#55557a;font-size:14px;line-height:1.8}
+a{color:#4a2fb8}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <img src="icon.png" alt="ArgoSSH 图标">
+    <h1>ArgoSSH</h1>
+    <p class="sub">iOS / Windows 双端一键部署 argosbx 节点<br>SSH 执行 + Liquid Glass UI</p>
+    <div class="btns">
+      <a class="btn" href="https://github.com/XWF8188/argossh/releases/latest">下载最新版</a>
+      <a class="btn ghost" href="https://github.com/XWF8188/argossh">GitHub 仓库</a>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><h3>一键部署</h3><p>保存 VPS 的 SSH 信息，选好协议和参数，生成一键命令并通过 SSH 在服务器上执行，实时看日志。</p></div>
+    <div class="card"><h3>15 个协议</h3><p>Vless / Vmess / Hysteria2 / Tuic / AnyTLS / Naiveproxy / Shadowsocks-2022 / Snell / Socks5 等，Argo 隧道三协议互斥联动。</p></div>
+    <div class="card"><h3>服务器状态</h3><p>CPU / 内存 / 硬盘圆环、网络速率、运行时间与负载，前台每 10 秒自动刷新，后台不常驻。</p></div>
+    <div class="card"><h3>节点与维护</h3><p>查看节点自动恢复上次完整命令，链接带注释一键复制；重启、更新内核、调整并更新、卸载都有二次确认。</p></div>
+    <div class="card"><h3>凭据安全</h3><p>密码只存本机系统凭据存储（iOS 钥匙串 / Windows 凭据管理器），不收集、不上传任何数据。</p></div>
+    <div class="card"><h3>双端统一</h3><p>iOS 与 Windows 版本号统一发布，Release 里 exe、安装包与 IPA 放一起。</p></div>
+  </div>
+  <p class="foot">iOS 版为未签名 IPA，需用自己的证书签名安装，最低 iOS 26。<br>
+  Windows 首次打开若提示未知发布者，点「更多信息 → 仍要运行」。<br>
+  感谢 <a href="https://github.com/yonggekkk/argosbx">yonggekkk/argosbx</a> 上游脚本，本项目不打包脚本、无隶属关系。MIT © weibreeze</p>
+</div>
+</body>
+</html>
