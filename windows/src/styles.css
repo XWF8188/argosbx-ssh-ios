@@ -117,12 +117,14 @@ html[data-theme="dark"] .halo {
 .proto-row {
   display: flex; align-items: center; gap: 10px;
   padding: 5px 8px; border-radius: 12px;
+  border-bottom: 1px solid var(--card-border);
 }
+.proto-row:last-of-type { border-bottom: none; }
 .proto-row.enabled { background: rgba(123, 92, 240, .15); }
 .proto-row.locked { opacity: .45; }
 .proto-name { flex: 1; }
 .proto-var { display: block; font-size: 11.5px; color: var(--muted); }
-.proto-port { width: 110px; text-align: right; }
+.proto-port { flex: none !important; width: 124px; text-align: right; border-radius: 999px !important; }
 
 /* 开关 */
 .switch { appearance: none; width: 48px; height: 28px; border-radius: 999px; flex: none;
@@ -189,11 +191,11 @@ html[data-theme="dark"] #command-draft { background: rgba(10, 10, 26, .6); }
 .primary-btn:hover { filter: brightness(1.08); }
 .maint-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .maint-grid .glass-btn { border-radius: 999px; padding: 9px 12px; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 14px rgba(90,70,160,.18); }
-.maint-grid [data-maint="list"] { background: linear-gradient(135deg, rgba(90,170,255,.45), rgba(120,220,240,.40)); }
-.maint-grid [data-maint="res"] { background: linear-gradient(135deg, rgba(240,140,190,.45), rgba(250,180,160,.40)); }
+.maint-grid [data-maint="list"] { background: linear-gradient(135deg, rgba(150,120,250,.45), rgba(200,150,250,.40)); }
+.maint-grid [data-maint="res"] { background: linear-gradient(135deg, rgba(150,120,250,.45), rgba(200,150,250,.40)); }
 .maint-grid [data-maint="upx"] { background: linear-gradient(135deg, rgba(150,120,250,.45), rgba(200,150,250,.40)); }
-.maint-grid [data-maint="ups"] { background: linear-gradient(135deg, rgba(90,220,190,.45), rgba(140,230,160,.40)); }
-.maint-grid [data-maint="upa"] { background: linear-gradient(135deg, rgba(250,190,110,.48), rgba(250,220,140,.42)); }
+.maint-grid [data-maint="ups"] { background: linear-gradient(135deg, rgba(150,120,250,.45), rgba(200,150,250,.40)); }
+.maint-grid [data-maint="upa"] { background: linear-gradient(135deg, rgba(150,120,250,.45), rgba(200,150,250,.40)); }
 .maint-grid .rep-btn { background: linear-gradient(135deg, rgba(250,160,90,.50), rgba(240,120,120,.42)); color: #b45309; }
 .maint-grid .glass-btn:hover { filter: brightness(1.07); }
 .rep-btn { color: #d97706; }
