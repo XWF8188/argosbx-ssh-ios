@@ -39,10 +39,10 @@ struct ServerStatus: Equatable {
     awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{print "mem=" t " " a}' /proc/meminfo
     df -Pk / | awk 'NR==2{print "disk=" $2 " " $3}'
     echo "cpu1=$(head -1 /proc/stat)"
-    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "net1=%.0f %.0f\n", rx, tx}' /proc/net/dev
+    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "net1=%.0f %.0f\\n", rx, tx}' /proc/net/dev
     sleep 1
     echo "cpu2=$(head -1 /proc/stat)"
-    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "net2=%.0f %.0f\n", rx, tx}' /proc/net/dev
+    awk 'NR>2{gsub(":","",$1); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "net2=%.0f %.0f\\n", rx, tx}' /proc/net/dev
     """
 
     /// 解析 probeCommand 的 key=value 输出。缺字段时对应值保持 0，不报错。
