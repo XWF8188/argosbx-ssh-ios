@@ -139,6 +139,29 @@ enum PresetStore {
         UserDefaults.standard.set(data, forKey: key(for: serverID))
     }
 
+    // 按主机地址再存一份兜底：服务器条目重建/ID 变化时预设不丢
+    private static func hostKey(for server: ServerProfile) -> String {
+        "deployPreset.v3.\(server.host):\(server.port)"
+    }
+
+    static func load(server: ServerProfile) -> DeployConfig {
+        for k in [key(for: server.id), hostKey(for: server), legacyKey] {
+            if let data = UserDefaults.standard.data(forKey: k),
+               let config = try? JSONDecoder().decode(DeployConfig.self, from: data),
+               !config.enabledVariables.isEmpty {
+                return config
+            }
+        }
+        return load(serverID: server.id)
+    }
+
+    static func save(_ config: DeployConfig, server: ServerProfile) {
+        save(config, serverID: server.id)
+        guard !config.enabledVariables.isEmpty,
+              let data = try? JSONEncoder().encode(config) else { return }
+        UserDefaults.standard.set(data, forKey: hostKey(for: server))
+    }
+
     static func delete(serverID: UUID) {
         UserDefaults.standard.removeObject(forKey: key(for: serverID))
     }

@@ -24,7 +24,7 @@ struct DeployView: View {
 
     init(server: ServerProfile) {
         self.server = server
-        _config = State(initialValue: PresetStore.load(serverID: server.id))
+        _config = State(initialValue: PresetStore.load(server: server))
     }
     @State private var runRequest: RunRequest?
     @State private var confirmDeploy = false
@@ -83,15 +83,21 @@ struct DeployView: View {
         .navigationTitle(server.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: config) { _, newValue in
-            PresetStore.save(newValue, serverID: server.id)
+            PresetStore.save(newValue, server: server)
+        }
+        .onDisappear {
+            PresetStore.save(config, server: server)
         }
         .onAppear {
-            // Naiveproxy 依赖域名 IP 证书 TLS：alns 没开时强制关闭，避免旧预设残留
+            // 当前是空配置但存有预设时重新载入，防止页面状态被初始化覆盖
+            if config.enabledVariables.isEmpty {
+                let saved = PresetStore.load(server: server)
+                if !saved.enabledVariables.isEmpty { config = saved }
+            }
+            // Naiveproxy 依赖域名 IP 证书 TLS：预设里有 Naiveproxy 就把 alns 补开，
+            // 不能反过来关协议（查看节点恢复的命令可能只有 Naiveproxy，关掉就变空命令）
             if !config.alns, config.state(for: "nvpt").enabled {
-                var naive = config.state(for: "nvpt")
-                naive.enabled = false
-                naive.port = ""
-                config.setState(naive, for: "nvpt")
+                config.alns = true
             }
             commandDraft = effectiveCommand
             lastGeneratedCommand = effectiveCommand
@@ -282,14 +288,11 @@ struct DeployView: View {
         var parsedConfig = result.config
         var extraNote = ""
         if !parsedConfig.alns, parsedConfig.state(for: "nvpt").enabled {
-            var naive = parsedConfig.state(for: "nvpt")
-            naive.enabled = false
-            naive.port = ""
-            parsedConfig.setState(naive, for: "nvpt")
-            extraNote = "Naiveproxy 需要域名 IP 证书 TLS（alns），命令里没开 alns，已自动关闭 Naiveproxy。"
+            parsedConfig.alns = true
+            extraNote = "Naiveproxy 需要域名 IP 证书 TLS（alns），已自动补开 alns。"
         }
         config = parsedConfig
-        PresetStore.save(parsedConfig, serverID: server.id)
+        PresetStore.save(parsedConfig, server: server)
         repMode = commandDraft.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(" rep")
         // 应用后预览框同步为重新生成的规范命令
         let regenerated = CommandBuilder.deployCommand(parsedConfig) + (repMode ? " rep" : "")
@@ -308,15 +311,12 @@ struct DeployView: View {
         guard let result = CommandParser.parse(recovered) else { return }
         var parsedConfig = result.config
         if !parsedConfig.alns, parsedConfig.state(for: "nvpt").enabled {
-            var naive = parsedConfig.state(for: "nvpt")
-            naive.enabled = false
-            naive.port = ""
-            parsedConfig.setState(naive, for: "nvpt")
+            parsedConfig.alns = true
         }
         // 保留当前命令类型选择（curl/wget 是本机偏好，不被服务器旧命令覆盖）
         parsedConfig.commandType = config.commandType
         config = parsedConfig
-        PresetStore.save(parsedConfig, serverID: server.id)
+        PresetStore.save(parsedConfig, server: server)
         repMode = recovered.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(" rep")
         commandDraft = recovered
         lastGeneratedCommand = recovered
