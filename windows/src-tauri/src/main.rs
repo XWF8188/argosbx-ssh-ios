@@ -121,12 +121,10 @@ impl russh::client::Handler for TofuHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &ssh_key::PublicKey,
+        server_public_key: &russh::russh_keys::key::PublicKey,
     ) -> Result<bool, Self::Error> {
-        let openssh = server_public_key.to_openssh().unwrap_or_default();
-        let fp = server_public_key
-            .fingerprint(ssh_key::HashAlg::Sha256)
-            .to_string();
+        let fp = server_public_key.fingerprint();
+        let openssh = fp.clone();
         *self.presented.lock().unwrap() = Some(openssh.clone());
         *self.fingerprint.lock().unwrap() = Some(fp);
         match &self.expected {
