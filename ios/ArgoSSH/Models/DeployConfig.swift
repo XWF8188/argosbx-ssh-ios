@@ -124,8 +124,9 @@ enum PresetStore {
     private static func key(for serverID: UUID) -> String { "deployPreset.v2.\(serverID.uuidString)" }
 
     static func load(serverID: UUID) -> DeployConfig {
-        // 本机已有专属预设就用它；没有则拿旧的全局预设当初始模板（之后改动只存本机）
-        for k in [key(for: serverID), legacyKey] {
+        // 只认本机专属预设。旧的全局预设会让新服务器串到置顶那台的命令，已废弃并清掉
+        UserDefaults.standard.removeObject(forKey: legacyKey)
+        for k in [key(for: serverID)] {
             if let data = UserDefaults.standard.data(forKey: k),
                let config = try? JSONDecoder().decode(DeployConfig.self, from: data) {
                 return config
@@ -145,7 +146,7 @@ enum PresetStore {
     }
 
     static func load(server: ServerProfile) -> DeployConfig {
-        for k in [key(for: server.id), hostKey(for: server), legacyKey] {
+        for k in [key(for: server.id), hostKey(for: server)] {
             if let data = UserDefaults.standard.data(forKey: k),
                let config = try? JSONDecoder().decode(DeployConfig.self, from: data),
                !config.enabledVariables.isEmpty {
