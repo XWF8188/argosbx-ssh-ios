@@ -23,6 +23,15 @@ jobs:
         with:
           workspaces: windows/src-tauri
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install frontend deps (tauri CLI)
+        working-directory: windows
+        run: npm install
+
       - name: Build Tauri app (NSIS installer + exe)
         uses: tauri-apps/tauri-action@v0
         with:
