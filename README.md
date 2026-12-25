@@ -1,92 +1,61 @@
 # ArgoSSH
 
-把 [argosbx](https://github.com/yonggekkk/argosbx) 的一键部署搬到 iPhone 上：
+把 [argosbx](https://github.com/yonggekkk/argosbx) 的一键部署搬到你的设备上：
 App 里存好 VPS 的 SSH 信息，选协议、填参数，点一下就 SSH 连上服务器执行部署脚本，
 日志实时看，部署完节点链接直接复制。不用再开电脑拼命令、粘贴到 SSH 终端。
 
 App 本身不包含 argosbx 的脚本代码，部署时是让服务器去拉官方脚本执行的，
 和你在电脑上用官方生成器拼命令是同一回事。
 
-界面是 iOS 26 引入的原生 **Liquid Glass（液态玻璃）** 样式：彩色光晕背景上
-浮着玻璃卡片、玻璃按钮和玻璃日志区，工具栏和弹窗也是系统玻璃。
+界面是液态玻璃风格：彩色光晕背景上浮着玻璃卡片、玻璃按钮和玻璃日志区。
+iOS 版用 iOS 26 原生 Liquid Glass，Windows 版用毛玻璃拟态对齐同一套设计。
 
-## 功能
+## 平台
 
-- 服务器列表：增删改、可排序，密码存手机 Keychain；每台部署预设分开保存
-- 15 个协议开关 + 端口（留空随机），Xray / Sing-box 分组
-- 全局参数：UUID 一键生成、Reality 域名、节点前缀、WARP 出站 15 种组合
+| 平台 | 目录 | 说明 |
+|---|---|---|
+| iOS | `ios/` | SwiftUI，最低 iOS 26，GitHub Actions 编译未签名 IPA |
+| Windows | `windows/` | Tauri（Rust + Web 前端），x64，GitHub Actions 编译 exe / NSIS 安装包 |
+
+## 功能（双端一致）
+
+- 服务器列表：增删改、可排序，密码存系统凭据库（iOS Keychain / Windows 凭据管理器）
+- VPS 状态：CPU / 内存 / 硬盘 / 网速 / 系统 / 负载，前台每 10 秒自动刷新
+- 15 个协议开关 + 端口（留空随机），Xray / Sing-box 分组；三隧道协议互斥
+- 全局参数：UUID 一键生成、Reality 域名、节点前缀、WARP 出站组合
 - 订阅链接开关、Argo 临时/固定隧道、高级选项（cfip / cdnym / alns / hyjpt / ippz / oap）
-- 命令预览可编辑、复制、粘贴反解析；查看节点后自动恢复该服务器上次的完整命令
-- 一键部署：SSH 流式执行，日志实时滚动，可中途断开
-- 节点链接自动提取，单条复制 / 全部复制
-- 维护命令：查看节点、重启、更新三个内核、按当前参数重置（rep）、卸载（del），危险操作有二次确认
+- 每台服务器部署预设分开保存；命令预览可编辑、复制、粘贴反解析
+- 查看节点后自动恢复该服务器上次的完整部署命令
+- 一键部署：SSH 流式执行，日志实时滚动，可中途断开；危险操作有二次确认
+- 节点/订阅链接自动提取并注释（协议/端口），单条复制 / 全部复制
+- 维护命令：查看节点、重启、更新三个内核、调整并更新（rep）、卸载（del）
+- 日间 / 夜间 / 跟随系统三档显示；桌面图标/窗口标题带版本号
 
-## 怎么编译出 IPA（GitHub Actions）
+## 下载
 
-本地不需要 Mac，编译在 GitHub 的 macOS 机器上跑：
+到 [Releases](https://github.com/XWF8188/argossh/releases) 下载对应平台的包：
+iOS 为未签名 IPA（需用你自己的证书签名安装），Windows 为 exe / 安装包。
 
-1. 把这个项目推到 GitHub 仓库（私库即可）。
-2. 打开仓库的 **Actions** 页，选 **Build unsigned IPA**，点 **Run workflow**；
-   或者直接 push 到 `main` 分支，也会自动触发。
-3. 等几分钟跑完，点进这次运行记录，页面底部 **Artifacts** 里下载
-   `ArgoSSH-unsigned-ipa`，解压得到 `ArgoSSH-unsigned.ipa`。
+## 怎么自己编译
 
-这是**未签名** IPA，不能直接装，下一步用你自己的证书签。
+本地不需要 Mac / Windows 开发环境，编译在 GitHub Actions 上跑：
 
-## 怎么签名安装
+- iOS：`.github/workflows/build-ipa.yml`，macos-26 runner，先跑单元测试再打包未签名 IPA；
+  改 `ios/**` 自动触发，也可手动 Run workflow。产物在运行记录的 Artifacts 里。
+- Windows：`.github/workflows/build-windows.yml`，windows-latest runner，Tauri 打包 NSIS 安装包与 exe；
+  改 `windows/**` 自动触发，也可手动 Run workflow。产物在 Artifacts 里。
 
-用你自己的证书签名后安装（开发者证书、企业证书或自签工具均可）：
-
-1. 把未签名 IPA 传到手机。
-2. 用你的签名工具导入 IPA 并签名安装。
-3. 首次打开如果提示不受信任，去「设置 → 通用 → VPN 与设备管理」里信任这个开发者。
-
-覆盖安装同 Bundle ID 的新版本时，App 里的数据（服务器列表、预设）一般会保留；
-建议不要先卸载旧版再装新版。
+本地开发：iOS 用 XcodeGen 生成工程（`cd ios && xcodegen generate`）；
+Windows 见 `windows/README.md`。
 
 ## 安全说明
 
-- **SSH 密码只存手机 Keychain**，不进任何云端、不写日志。
-- **Host key 校验是 TOFU**（首次信任）：第一次连某台服务器时记录它的指纹并在日志里显示，
-  之后每次连接都会核对，指纹变了直接拒绝连接并说明原因。
-  如果是你重装了系统，在服务器列表里删掉这台重新添加，就会重新记录指纹。
-  注意：第一次连接时无法分辨对方是不是真服务器，首次连接请在可信网络下进行。
-- 所有你填的参数拼进命令前都做了 shell 单引号转义，端口做了数字校验，
-  填错格式会在部署前拦下来提示。
-- **目前只支持密码登录**，私钥认证还没做。服务器如果只开密钥登录，
-  先在服务器上临时开密码登录，或者等后续版本。
-
-## 本地开发（有 Mac 时）
-
-```bash
-brew install xcodegen
-xcodegen generate
-open ArgoSSH.xcodeproj
-```
-
-- SwiftUI，最低 **iOS 26**：UI 用原生 Liquid Glass API（`.glassEffect` /
-  `GlassEffectContainer` / `.buttonStyle(.glass)`），旧系统没有这套 API、也不做仿玻璃回退。
-  CI 用 `macos-26` runner（Xcode 26 / iOS 26 SDK）。
-- SSH 库用 [Citadel](https://github.com/orlandos-nl/Citadel)（SwiftNIO SSH），SPM 引入。
-- 工程文件由 XcodeGen 从 `project.yml` 生成，不入库，改配置改 `project.yml`。
-- App 图标已备好（1024×1024 玻璃质感：光晕底 + 玻璃方块 + 终端提示符 + 闪电），
-  在 `ArgoSSH/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`。
-- 单元测试在 `ArgoSSHTests/`，覆盖命令转义、空端口、Argo 校验、链接提取、预设隔离，
-  在 Xcode 里 Cmd+U 运行；CI 构建时先跑单元测试，通过后才打包 IPA。
-
-## 目录结构
-
-```
-ArgoSSH/
-  App/        App 入口
-  Models/     服务器、部署参数、协议目录、预设存取
-  Services/   Keychain、命令生成器、SSH 执行（含 host key TOFU）
-  Views/      服务器列表、部署表单、执行日志、Liquid Glass 主题层
-  Resources/  图标等资源
-ArgoSSHTests/ 单元测试
-project.yml   XcodeGen 工程定义
-.github/workflows/build-ipa.yml  CI 编译未签名 IPA
-```
+- **SSH 密码只存系统凭据库**，不进任何云端、不写日志。
+- **Host key 校验是 TOFU**（首次信任）：第一次连接记录服务器指纹，之后核对，
+  指纹变了直接拒绝并说明原因。重装系统后删掉这台重新添加即可重新记录。
+  首次连接请在可信网络下进行。
+- 所有参数拼进命令前都做了 shell 单引号转义，端口做了数字校验。
+- **目前只支持密码登录**，私钥认证还没做。
 
 ## 致谢
 
@@ -94,7 +63,7 @@ project.yml   XcodeGen 工程定义
 [argosbx](https://github.com/yonggekkk/argosbx)，本 App 的一键部署功能
 正是基于该项目提供的脚本与协议变量体系实现的。
 
-ArgoSSH 只是一个 iOS 端的 SSH 部署工具：它负责保存服务器信息、生成部署命令，
+ArgoSSH 只是一个 SSH 部署工具：它负责保存服务器信息、生成部署命令，
 并通过 SSH 在用户自己的 VPS 上执行上游脚本；App 本身不包含、不分发 argosbx 脚本，
 每次部署时从上游仓库实时获取。
 
@@ -107,6 +76,10 @@ Special thanks to [yonggekkk](https://github.com/yonggekkk) for creating and
 maintaining the open-source [argosbx](https://github.com/yonggekkk/argosbx) project,
 on whose script and protocol variables this app's one-click deployment is based.
 
-ArgoSSH is merely an iOS SSH deployment tool. It does not bundle or redistribute
+ArgoSSH is merely an SSH deployment tool. It does not bundle or redistribute
 the argosbx script; the script is fetched from the upstream repository at deploy time.
 This project is not affiliated with or endorsed by the upstream author.
+
+## License
+
+MIT
