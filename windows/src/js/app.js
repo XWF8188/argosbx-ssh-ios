@@ -91,7 +91,7 @@ function statusHTML(server, detailed) {
     '<div class="net-speed"><span class="up">↑ ' + formatBytes(st.netTxPerSec) + '/s</span><br>' +
     '<span class="down">↓ ' + formatBytes(st.netRxPerSec) + '/s</span><br>' +
     '<span class="net-label">网络</span></div>' +
-    '<button class="card-btn" data-refresh="' + server.id + '" title="刷新状态" style="margin-left:auto">↻</button>' +
+    '<button class="card-btn" data-refresh="' + server.id + '" title="刷新状态" style="margin-left:auto"><span class="' + (refreshing.has(server.id) ? "spin" : "") + '">↻</span></button>' +
     "</div>";
   html += '<div class="status-meta">' + esc(st.osName) + " · " + st.cores + " 核 · 运行 " +
     uptimeText(st.uptimeSeconds) + " · 负载 " +
@@ -137,7 +137,11 @@ function renderDeployHead() {
   $("deploy-status").innerHTML = statusHTML(server, true);
 }
 
+const refreshing = new Set();
 async function refreshStatus(server) {
+  if (refreshing.has(server.id)) return;
+  refreshing.add(server.id);
+  renderServerList();
   const prev = statusCache[server.id];
   if (!prev || prev.error) {
     statusCache[server.id] = { loading: true };
@@ -156,6 +160,7 @@ async function refreshStatus(server) {
     // 刷新失败时保留上次状态（同 iOS 版）
     if (!prev || !prev.status) statusCache[server.id] = { error: String(e) };
   }
+  refreshing.delete(server.id);
   renderServerList();
 }
 

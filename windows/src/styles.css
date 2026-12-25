@@ -1,22 +1,22 @@
 /* ArgoSSH Windows：液态玻璃拟态，与 iOS 版同一套配色 */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 :root {
-  --text: #1c1c2e;
-  --muted: rgba(28, 28, 46, .58);
-  --card: rgba(255, 255, 255, .42);
+  --text: #0e0e1e;
+  --muted: rgba(20, 20, 38, .78);
+  --card: rgba(255, 255, 255, .55);
   --card-border: rgba(255, 255, 255, .65);
-  --field: rgba(255, 255, 255, .45);
+  --field: rgba(255, 255, 255, .58);
   --accent: #7b5cf0;
   --accent2: #c04fd0;
   --danger: #e0483e;
   --shadow: 0 8px 28px rgba(90, 70, 160, .20);
 }
 html[data-theme="dark"] {
-  --text: #f2f2fa;
-  --muted: rgba(242, 242, 250, .60);
-  --card: rgba(30, 28, 58, .45);
+  --text: #ffffff;
+  --muted: rgba(255, 255, 255, .86);
+  --card: rgba(20, 18, 46, .62);
   --card-border: rgba(255, 255, 255, .22);
-  --field: rgba(255, 255, 255, .10);
+  --field: rgba(255, 255, 255, .14);
   --shadow: 0 8px 28px rgba(0, 0, 0, .45);
 }
 body {
@@ -244,3 +244,6 @@ html[data-theme="dark"] #command-draft { background: rgba(10, 10, 26, .6); }
 ::-webkit-scrollbar { width: 9px; }
 ::-webkit-scrollbar-thumb { background: rgba(140, 130, 190, .45); border-radius: 999px; }
 ::-webkit-scrollbar-track { background: transparent; }
+html[data-theme="dark"] .maint-grid .rep-btn { color: #ff9f2e; font-weight: 800; }
+html[data-theme="dark"] .danger-btn { color: #ff5f52; font-weight: 800; border-color: rgba(255,138,128,.55); background: rgba(224,72,62,.22); }
+html[data-theme="dark"] .warn, html[data-theme="dark"] #problems p, html[data-theme="dark"] .warn-btn { color: #ff9f2e; font-weight: 700; }
