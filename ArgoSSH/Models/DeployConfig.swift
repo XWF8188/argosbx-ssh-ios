@@ -118,20 +118,28 @@ struct DeployConfig: Codable, Equatable {
     }
 }
 
-/// 预设的本地存取。
+/// 预设的本地存取：每台服务器一份，各管各的。
 enum PresetStore {
-    private static let key = "deployPreset.v1"
+    private static let legacyKey = "deployPreset.v1"
+    private static func key(for serverID: UUID) -> String { "deployPreset.v2.\(serverID.uuidString)" }
 
-    static func load() -> DeployConfig {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let config = try? JSONDecoder().decode(DeployConfig.self, from: data) else {
-            return DeployConfig()
+    static func load(serverID: UUID) -> DeployConfig {
+        // 本机已有专属预设就用它；没有则拿旧的全局预设当初始模板（之后改动只存本机）
+        for k in [key(for: serverID), legacyKey] {
+            if let data = UserDefaults.standard.data(forKey: k),
+               let config = try? JSONDecoder().decode(DeployConfig.self, from: data) {
+                return config
+            }
         }
-        return config
+        return DeployConfig()
     }
 
-    static func save(_ config: DeployConfig) {
+    static func save(_ config: DeployConfig, serverID: UUID) {
         guard let data = try? JSONEncoder().encode(config) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        UserDefaults.standard.set(data, forKey: key(for: serverID))
+    }
+
+    static func delete(serverID: UUID) {
+        UserDefaults.standard.removeObject(forKey: key(for: serverID))
     }
 }

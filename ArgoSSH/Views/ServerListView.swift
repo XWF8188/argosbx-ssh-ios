@@ -90,6 +90,7 @@ struct ServerListView: View {
                 Button("删除", role: .destructive) {
                     if let server = pendingDelete {
                         store.delete(server)
+                        PresetStore.delete(serverID: server.id)
                     }
                     pendingDelete = nil
                 }
@@ -298,6 +299,7 @@ struct ServerEditView: View {
             .confirmationDialog("删除这台 VPS？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     store.delete(draft)
+                    PresetStore.delete(serverID: draft.id)
                     dismiss()
                 }
                 Button("取消", role: .cancel) {}

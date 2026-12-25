@@ -20,7 +20,12 @@ struct PendingMaintenance: Identifiable {
 struct DeployView: View {
     let server: ServerProfile
 
-    @State private var config: DeployConfig = PresetStore.load()
+    @State private var config: DeployConfig
+
+    init(server: ServerProfile) {
+        self.server = server
+        _config = State(initialValue: PresetStore.load(serverID: server.id))
+    }
     @State private var runRequest: RunRequest?
     @State private var confirmDeploy = false
     @State private var repMode = false
@@ -78,7 +83,7 @@ struct DeployView: View {
         .navigationTitle(server.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: config) { _, newValue in
-            PresetStore.save(newValue)
+            PresetStore.save(newValue, serverID: server.id)
         }
         .onAppear {
             // Naiveproxy 依赖域名 IP 证书 TLS：alns 没开时强制关闭，避免旧预设残留
