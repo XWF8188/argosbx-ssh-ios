@@ -116,7 +116,15 @@ enum SSHService {
                 // 启用全部算法（含 AES-CTR、DH group14、RSA 主机密钥等兼容项）：
                 // 有些服务器 SSH 配置只提供这些，默认集会 keyExchangeNegotiationFailure。
                 // 协商优先选现代算法，兼容项只在服务器别无选择时才用上。
-                settings.algorithms = .all
+                var algorithms = SSHAlgorithms.all
+                // .all 只带老的 ssh-rsa（SHA-1）；再补 rsa-sha2-256/512，
+                // 只有 RSA 主机密钥的服务器也能直连，不用手动补 ed25519。
+                algorithms.publicKeyAlgorihtms = .add([
+                    (Insecure.RSA.PublicKey.self, Insecure.RSA.Signature.self),
+                    (RSASHA256PublicKey.self, RSASHA256Signature.self),
+                    (RSASHA512PublicKey.self, RSASHA512Signature.self),
+                ])
+                settings.algorithms = algorithms
 
                 var client: SSHClient?
                 do {
