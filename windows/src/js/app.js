@@ -397,7 +397,7 @@ function renderFormStates() {
     sw.checked = st.enabled;
     sw.disabled = lockedByArgo || lockedByAlns;
     $("var-" + p.variable).textContent = lockedByAlns
-      ? p.variable + " · 需先开域名 IP 证书 TLS（alns）" : p.variable;
+      ? "(" + p.variable + ") · 需先开域名 IP 证书 TLS（alns）" : "(" + p.variable + ")";
     const port = $("port-" + p.variable);
     port.classList.toggle("hidden", !st.enabled);
     if (document.activeElement !== port) port.value = st.port;

@@ -260,3 +260,5 @@ html[data-theme="dark"] .maint-grid .rep-btn { color: #ff9f2e; font-weight: 800;
 html[data-theme="dark"] .danger-btn { color: #ff5f52; font-weight: 800; border-color: rgba(255,138,128,.55); background: rgba(224,72,62,.22); }
 html[data-theme="dark"] .warn, html[data-theme="dark"] #problems p, html[data-theme="dark"] .warn-btn { color: #ff9f2e; font-weight: 700; }
 #server-card { position: sticky; top: 0; z-index: 5; backdrop-filter: blur(26px) saturate(1.5); }
+
+#deploy { display: flex; flex-direction: column; gap: 12px; }
