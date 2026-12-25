@@ -714,3 +714,24 @@ $("log-disconnect").addEventListener("click", async () => {
     }
   });
 })();
+
+// 左右分栏拖动调整（宽度记住）
+(function () {
+  const sidebar = document.querySelector(".sidebar");
+  const splitter = document.getElementById("splitter");
+  if (!sidebar || !splitter) return;
+  const saved = parseInt(localStorage.getItem("argossh.sidebarWidth") || "", 10);
+  if (saved >= 340) sidebar.style.width = saved + "px";
+  let dragging = false;
+  splitter.addEventListener("mousedown", (e) => { dragging = true; splitter.classList.add("dragging"); e.preventDefault(); });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    const w = Math.max(340, Math.min(window.innerWidth * 0.62, e.clientX));
+    sidebar.style.width = w + "px";
+  });
+  window.addEventListener("mouseup", () => {
+    if (!dragging) return;
+    dragging = false; splitter.classList.remove("dragging");
+    localStorage.setItem("argossh.sidebarWidth", String(parseInt(sidebar.style.width, 10) || 560));
+  });
+})();
