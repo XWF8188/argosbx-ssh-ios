@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ArgoSSH 1.1.18</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="halo"></div>
+<div class="layout">
+  <!-- 左：服务器列表 -->
+  <aside class="sidebar">
+    <header class="side-head">
+      <h1>ArgoSSH</h1>
+      <div class="head-btns">
+        <button id="btn-appearance" class="icon-btn" title="显示模式">◐</button>
+        <button id="btn-sort" class="icon-btn" title="服务器排序">⇅</button>
+        <button id="btn-add" class="icon-btn" title="添加服务器">＋</button>
+      </div>
+    </header>
+    <div id="server-list" class="server-list"></div>
+    <footer class="side-foot">ArgoSSH v1.1.18</footer>
+  </aside>
+
+  <!-- 右：部署表单 -->
+  <main class="main" id="main">
+    <div id="empty-state" class="card empty">
+      <p>还没有服务器。点左上角「＋」添加一台 VPS，填好 SSH 信息就能一键部署 argosbx。</p>
+    </div>
+    <div id="deploy" class="hidden">
+      <section class="card" id="server-card">
+        <h2 id="deploy-title"></h2>
+        <div class="addr-row"><span>地址</span><span id="deploy-addr" class="addr"></span></div>
+        <div id="deploy-status"></div>
+      </section>
+
+      <section class="card">
+        <h2>Xray 协议</h2>
+        <div id="proto-xray"></div>
+        <p class="hint">打开开关启用协议，端口留空就是随机端口。至少选一个。</p>
+      </section>
+
+      <section class="card">
+        <h2>Sing-box 协议</h2>
+        <div id="proto-singbox"></div>
+      </section>
+
+      <section class="card">
+        <h2>全局参数</h2>
+        <div class="field"><label>UUID</label>
+          <input id="f-uuid" type="text" placeholder="留空脚本随机生成" spellcheck="false">
+          <button id="btn-uuid" class="mini-btn">生成</button></div>
+        <div class="field" id="row-reym"><label>Reality 域名</label>
+          <input id="f-reym" type="text" spellcheck="false"></div>
+        <div class="field"><label>节点名称前缀</label>
+          <input id="f-name" type="text" placeholder="留空用协议名"></div>
+        <div class="field"><label>WARP 出站</label>
+          <select id="f-warp"></select></div>
+      </section>
+
+      <section class="card">
+        <h2>订阅链接</h2>
+        <label class="toggle-row"><span>启用订阅链接</span>
+          <input type="checkbox" id="f-sub" class="switch"></label>
+        <div id="sub-fields" class="hidden">
+          <div class="field"><label>订阅密码</label>
+            <input id="f-subid" type="text" placeholder="留空默认用 uuid 路径" spellcheck="false"></div>
+          <div class="field"><label>订阅端口</label>
+            <input id="f-subpt" type="text" placeholder="随机端口" spellcheck="false"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Argo 隧道</h2>
+        <div class="field"><label>Argo 隧道</label>
+          <select id="f-argo">
+            <option value="">不开</option>
+            <option value="vmpt">Vmess-ws 走 Argo</option>
+            <option value="vwpt">Vless-ws-enc 走 Argo</option>
+            <option value="vxpt">Vless-xhttp-enc 走 Argo（仅固定隧道）</option>
+          </select></div>
+        <div id="argo-fields" class="hidden">
+          <label class="toggle-row"><span>UDP（QUIC）模式</span>
+            <input type="checkbox" id="f-agqc" class="switch"></label>
+          <div class="field"><label>固定域名 agn</label>
+            <input id="f-agn" type="text" placeholder="留空临时隧道" spellcheck="false"></div>
+          <div class="field"><label>固定 Token agk</label>
+            <input id="f-agk" type="password" placeholder="固定隧道 Token" spellcheck="false">
+            <button id="btn-agk-eye" class="mini-btn">显示</button></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <button id="btn-advanced" class="advanced-head">高级选项 <span id="advanced-arrow">›</span></button>
+        <div id="advanced-body" class="hidden">
+          <div class="field" id="row-cfip"><label>CDN 优选 cfip</label>
+            <input id="f-cfip" type="text" placeholder="留空默认" spellcheck="false"></div>
+          <div class="field" id="row-cdnym"><label>CF 解析域名 cdnym</label>
+            <input id="f-cdnym" type="text" placeholder="留空默认" spellcheck="false"></div>
+          <label class="toggle-row"><span>域名 IP 证书 TLS（alns）</span>
+            <input type="checkbox" id="f-alns" class="switch"></label>
+          <div class="field" id="row-hyjpt"><label>HY2 端口跳跃 hyjpt</label>
+            <input id="f-hyjpt" type="text" placeholder="如 20000:30000" spellcheck="false"></div>
+          <div class="field"><label>配置导出 ippz</label>
+            <select id="f-ippz">
+              <option value="">自动</option>
+              <option value="4">导出 IPv4</option>
+              <option value="6">导出 IPv6</option>
+            </select></div>
+          <label class="toggle-row"><span>开放所有端口（oap）</span>
+            <input type="checkbox" id="f-oap" class="switch"></label>
+          <p class="warn hidden" id="oap-warn">警告：oap 会清空服务器的防火墙规则、开放全部端口。只在端口连不上时开一次，开完记得关掉这个开关。</p>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>部署命令预览</h2>
+        <div class="preview-head">
+          <span>命令类型</span>
+          <div class="segmented">
+            <button id="cmd-curl" class="seg active">curl</button>
+            <button id="cmd-wget" class="seg">wget</button>
+          </div>
+          <button id="btn-reset" class="mini-btn warn-btn">↺ 重置</button>
+        </div>
+        <textarea id="command-draft" rows="6" spellcheck="false"></textarea>
+        <div class="preview-actions hidden" id="parse-actions">
+          <button id="btn-parse" class="mini-btn">解析并应用</button>
+          <button id="btn-restore" class="mini-btn">恢复生成命令</button>
+        </div>
+        <p class="hint" id="parse-message"></p>
+        <div id="problems"></div>
+        <div class="deploy-row">
+          <button id="btn-copy" class="glass-btn">复制命令</button>
+          <button id="btn-deploy" class="primary-btn">⚡ 一键部署</button>
+        </div>
+        <p class="hint">命令可直接编辑；也可以把生成器或别处的一键命令粘贴进来，点「解析并应用」，上面的协议开关和参数会按命令自动打开并保存。点部署后 App 会 SSH 连上服务器执行这条命令。</p>
+      </section>
+
+      <section class="card">
+        <h2>维护（已装过 argosbx 的服务器）</h2>
+        <div class="maint-grid">
+          <button class="glass-btn" data-maint="list">查看节点</button>
+          <button class="glass-btn" data-maint="res">重启服务</button>
+          <button class="glass-btn" data-maint="upx">更新 Xray 内核</button>
+          <button class="glass-btn" data-maint="ups">更新 Sing-box 内核</button>
+          <button class="glass-btn" data-maint="upa">更新 Argo 内核</button>
+          <button class="glass-btn rep-btn" id="btn-rep">调整并更新（rep）</button>
+        </div>
+        <button class="danger-btn" data-maint="del">卸载 argosbx（del）</button>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- 服务器编辑弹窗 -->
+<div id="edit-modal" class="modal hidden">
+  <div class="modal-card card">
+    <h2 id="edit-title">添加服务器</h2>
+    <div class="field"><label>名称</label><input id="e-name" type="text" placeholder="如 Oracle-JP 大阪"></div>
+    <div class="field"><label>主机</label><input id="e-host" type="text" placeholder="IP 或域名" spellcheck="false"></div>
+    <div class="field"><label>SSH 端口</label><input id="e-port" type="text" value="22" spellcheck="false"></div>
+    <div class="field"><label>用户名</label><input id="e-username" type="text" value="root" spellcheck="false"></div>
+    <div class="field"><label>密码</label><input id="e-password" type="password" placeholder="存 Windows 凭据管理器"></div>
+    <p class="hint" id="edit-error"></p>
+    <div class="deploy-row">
+      <button id="edit-cancel" class="glass-btn">取消</button>
+      <button id="edit-save" class="primary-btn">保存</button>
+    </div>
+    <button id="edit-delete" class="danger-btn hidden">删除这台 VPS</button>
+  </div>
+</div>
+
+<!-- 确认弹窗 -->
+<div id="confirm-modal" class="modal hidden">
+  <div class="modal-card card">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-message" class="confirm-msg"></p>
+    <div class="deploy-row">
+      <button id="confirm-cancel" class="glass-btn">取消</button>
+      <button id="confirm-ok" class="primary-btn">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 日志窗口 -->
+<div id="log-modal" class="modal hidden">
+  <div class="modal-card card log-card">
+    <div class="log-head">
+      <h2 id="log-title"></h2>
+      <span id="log-status" class="status-pill running">执行中</span>
+    </div>
+    <pre id="log-body"></pre>
+    <div id="log-links"></div>
+    <div class="deploy-row">
+      <button id="log-copy-all" class="glass-btn hidden">复制全部链接</button>
+      <button id="log-disconnect" class="glass-btn">断开</button>
+      <button id="log-close" class="primary-btn">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="js/logic.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
