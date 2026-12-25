@@ -221,6 +221,6 @@ enum SSHService {
         if text.contains("channel") {
             return "SSH 通道打开失败，可能是服务器限制了会话数或算法不兼容。稍等一会儿重试，还不行把日志截图发我看。"
         }
-        return "连接或执行失败：\(error.localizedDescription)。检查网络和服务器状态后重试，原始错误已附在后面方便排查。"
+        return "连接或执行失败：\(String(reflecting: error))。检查网络和服务器状态后重试。"
     }
 }
