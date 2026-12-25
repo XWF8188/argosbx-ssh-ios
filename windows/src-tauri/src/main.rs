@@ -115,6 +115,7 @@ struct TofuHandler {
     mismatched: Arc<AtomicBool>,
 }
 
+#[async_trait::async_trait]
 impl russh::client::Handler for TofuHandler {
     type Error = russh::Error;
 
