@@ -91,7 +91,7 @@ function statusHTML(server, detailed) {
     '<div class="net-speed"><span class="up">↑ ' + formatBytes(st.netTxPerSec) + '/s</span><br>' +
     '<span class="down">↓ ' + formatBytes(st.netRxPerSec) + '/s</span><br>' +
     '<span class="net-label">网络</span></div>' +
-    '<button class="card-btn" data-refresh="' + server.id + '" title="刷新状态" style="margin-left:auto"><span class="' + (refreshing.has(server.id) ? "spin" : "") + '">↻</span></button>' +
+    '<button class="card-btn" data-refresh="' + server.id + '" title="刷新状态"><span class="' + (refreshing.has(server.id) ? "spin" : "") + '">↻</span></button>' +
     "</div>";
   html += '<div class="status-meta">' + esc(st.osName) + " · " + st.cores + " 核 · 运行 " +
     uptimeText(st.uptimeSeconds) + " · 负载 " +

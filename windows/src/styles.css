@@ -107,7 +107,7 @@ html[data-theme="dark"] .tb-btns button:hover { background: rgba(255,255,255,.16
 .ring { text-align: center; }
 .ring svg { display: block; }
 .ring .ring-label { font-size: 11px; color: var(--muted); margin-top: 2px; }
-.net-speed { font-size: 14px; font-weight: 700; line-height: 1.55; white-space: nowrap; }
+.net-speed { font-size: 14px; font-weight: 700; line-height: 1.55; white-space: nowrap; margin-left: auto; margin-right: 6px; text-align: right; }
 .net-speed .up { color: #e04f7a; }
 .net-speed .down { color: #1fa8c9; }
 .net-speed .net-label { font-size: 11px; color: var(--muted); font-weight: 400; }
@@ -259,3 +259,4 @@ html[data-theme="dark"] #command-draft { background: rgba(10, 10, 26, .6); }
 html[data-theme="dark"] .maint-grid .rep-btn { color: #ff9f2e; font-weight: 800; }
 html[data-theme="dark"] .danger-btn { color: #ff5f52; font-weight: 800; border-color: rgba(255,138,128,.55); background: rgba(224,72,62,.22); }
 html[data-theme="dark"] .warn, html[data-theme="dark"] #problems p, html[data-theme="dark"] .warn-btn { color: #ff9f2e; font-weight: 700; }
+#server-card { position: sticky; top: 0; z-index: 5; backdrop-filter: blur(26px) saturate(1.5); }
