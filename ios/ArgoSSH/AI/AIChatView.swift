@@ -1064,7 +1064,7 @@ struct AIChatView: View {
                 } label: {
                     Image(systemName: voice.isRecording ? "mic.fill" : "mic")
                         .font(.title3)
-                        .foregroundStyle(voice.isRecording ? .red : .primary)
+                        .foregroundStyle(voice.isRecording ? .red : Color.primary)
                         .scaleEffect(voice.isRecording ? 1.15 : 1)
                         .animation(voice.isRecording
                                    ? .easeInOut(duration: 0.6).repeatForever(autoreverses: true)
@@ -1122,7 +1122,7 @@ struct AIChatView: View {
                     engine.planMode.toggle()
                 } label: {
                     Label("计划", systemImage: "list.bullet.clipboard")
-                        .foregroundStyle(engine.planMode ? .white : .primary)
+                        .foregroundStyle(engine.planMode ? .white : Color.primary)
                 }
                 .buttonStyle(.glass)
                 .background(engine.planMode
@@ -1377,7 +1377,7 @@ struct AIServerPickerView: View {
                                 Image(systemName: selectedServerID == server.id
                                       ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(selectedServerID == server.id
-                                                     ? GlassTheme.accent : .secondary)
+                                                     ? GlassTheme.accent : Color.secondary)
                             }
                             .contentShape(Rectangle())
                             .onTapGesture {
@@ -1422,7 +1422,7 @@ struct AIConfirmSheetView: View {
                                 : "在 \(pending.serverName) 上执行命令？",
                   systemImage: isDestructive ? "exclamationmark.triangle.fill" : "terminal")
                 .font(.headline)
-                .foregroundStyle(isDestructive ? .red : .primary)
+                .foregroundStyle(isDestructive ? .red : Color.primary)
             Text("工具：\(pending.toolName) · 确认前看清完整命令，拒绝不会执行。")
                 .font(.footnote).foregroundStyle(.secondary)
             if isDestructive {

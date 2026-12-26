@@ -294,11 +294,11 @@ struct AISkillPanelView: View {
                                 HStack(alignment: .top, spacing: 12) {
                                     Image(systemName: "lightbulb.max")
                                         .font(.title3)
-                                        .foregroundStyle(thinking == .off ? .secondary : GlassTheme.accent)
+                                        .foregroundStyle(thinking == .off ? Color.secondary : GlassTheme.accent)
                                         .frame(width: 28)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text("/thinking").font(.headline)
-                                            .foregroundStyle(thinking == .off ? .primary : GlassTheme.accent)
+                                            .foregroundStyle(thinking == .off ? Color.primary : GlassTheme.accent)
                                         Text("开关深度思考，思考越深越准，也越耗 Token")
                                             .font(.footnote).foregroundStyle(.secondary)
                                     }
