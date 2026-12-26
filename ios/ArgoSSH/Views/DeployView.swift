@@ -160,9 +160,19 @@ struct DeployView: View {
     // MARK: - 服务器信息
 
     private var serverSection: some View {
-        GlassCard(title: "服务器") {
+        GlassCard {
             VStack(spacing: 10) {
-                LabeledContent("地址", value: "\(server.username)@\(server.host):" + String(server.port))
+                HStack(spacing: 8) {
+                    Text("服务器地址")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Spacer(minLength: 8)
+                    Text("\(server.username)@\(server.host):" + String(server.port))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
                 NavigationLink {
                     AIChatView(preselectedServer: server)
                 } label: {
