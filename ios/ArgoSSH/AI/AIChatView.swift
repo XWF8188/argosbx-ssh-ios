@@ -34,6 +34,8 @@ final class AIChatEngine: ObservableObject {
     private var autoRetriedThisTurn = false
     private var pendingAutoRetry = false
     private var executedToolCountThisTurn = 0
+    /// 本轮对话已确认过普通命令（每轮确认一次策略用；发新消息重置）
+    private var confirmedThisTurn = false
     /// 递增令牌：用户停止/新发消息后，旧的延迟自动重试作废
     private var retryGeneration = 0
 
@@ -121,6 +123,7 @@ final class AIChatEngine: ObservableObject {
         autoRetriedThisTurn = false
         pendingAutoRetry = false
         executedToolCountThisTurn = 0
+        confirmedThisTurn = false
         runTurn(ai: ai, server: server, extraSystem: extraSystem)
     }
 
@@ -303,9 +306,15 @@ final class AIChatEngine: ObservableObject {
         if call.name == "inspect_server", !DangerCommandGuard.isReadOnly(command) {
             return "inspect_server 只允许只读命令，这条不算只读，已拒绝：\(command)。需要改状态请用 execute_script。"
         }
-        if ai.settings.confirmCommands || AIDestructiveGuard.isDestructive(command) {
+        let decision = AIConfirmPolicy.decide(
+            mode: ai.settings.confirmMode,
+            isReadOnly: call.name == "inspect_server",
+            isDestructive: AIDestructiveGuard.isDestructive(command),
+            alreadyConfirmedThisTurn: confirmedThisTurn)
+        if decision != .execute {
             let approved = await askConfirm(tool: call.name, command: command, server: server)
             guard approved else { return "用户拒绝执行：\(command)" }
+            if decision == .confirm { confirmedThisTurn = true }
         }
         guard let password = KeychainStore.password(for: server.id) else {
             return "没找到这台服务器保存的 SSH 密码，先在服务器列表编辑里补上。"
@@ -412,6 +421,8 @@ struct AIChatView: View {
     /// 自动滚动跟随：流式时跟到底；手动上滑后停，滑回底部/点浮钮恢复
     @State private var followBottom = true
     @State private var userDragging = false
+    /// 是否在底部（只由滚动位置决定，浮钮可见性只看它，不看跟随状态）
+    @State private var isNearBottom = true
 
     private var engine: AIChatEngine { sessions.current }
 
@@ -481,17 +492,23 @@ struct AIChatView: View {
                                 userDragging = false
                             }
                         })
-                .onScrollGeometryChange(for: Bool.self) { geo in
-                    geo.contentSize.height - geo.contentOffset.y
-                        - geo.containerSize.height < 90
-                } action: { _, nearBottom in
+                .onScrollGeometryChange(for: Double.self) { geo in
+                    Double(geo.contentSize.height - geo.contentOffset.y
+                        - geo.containerSize.height)
+                } action: { _, distance in
+                    // 浮钮只看距底部距离（滞回防闪烁）：不在底部就稳定显示，
+                    // 手动滑动/流式增长/键盘弹出都不会让它忽隐忽现
+                    let near = AIScrollBottomLogic.isNearBottom(
+                        distanceFromBottom: distance, wasNearBottom: isNearBottom)
+                    if near != isNearBottom { isNearBottom = near }
                     // 只有手动滑动才改变跟随状态；流式长高不算手动上滑
-                    if userDragging { followBottom = nearBottom }
+                    if userDragging { followBottom = near }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if !followBottom {
+                    if !isNearBottom {
                         Button {
                             followBottom = true
+                            isNearBottom = true
                             withAnimation { proxy.scrollTo("chat-bottom", anchor: .bottom) }
                         } label: {
                             Label("回到底部", systemImage: "arrow.down")
@@ -749,12 +766,11 @@ struct AIChatView: View {
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .background(Capsule().fill(GlassTheme.accent.opacity(0.18)))
                     }
-                    Text(message.content)
+                    AISelectableText(text: message.content, font: AIFont.body(),
+                                     color: .white)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .fill(GlassTheme.accent.opacity(0.85)))
-                        .foregroundStyle(.white)
-                        .textSelection(.enabled)
                 }
             }
         case .assistant:
@@ -1153,10 +1169,8 @@ struct AIConfirmSheetView: View {
                     .stroke(Color.red.opacity(0.55), lineWidth: 1))
             }
             ScrollView {
-                Text(pending.command)
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .textSelection(.enabled)
+                AISelectableText(text: pending.command, font: AIFont.monoCallout(),
+                                 color: UIColor.white.withAlphaComponent(0.92))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
             }

@@ -335,10 +335,19 @@ struct AIChatSettingsView: View {
                         }
                     }
                 }
-                GlassCard(title: "服务器命令", footer: "允许助手在聊天所选的服务器上使用服务器命令工具。开启后，每次运行前都会请求确认。危险命令（删根目录、格式化、关机等）始终拦截。") {
+                GlassCard(title: "服务器命令", footer: "只读巡检不确认。破坏性命令（删文件、停服务、改防火墙等）永远标红二次确认；危险命令（删根目录、格式化、关机等）始终拦截。") {
                     VStack(spacing: 12) {
-                        Toggle("确认服务器命令", isOn: $ai.settings.confirmCommands)
-                            .tint(GlassTheme.accent)
+                        Picker("命令确认", selection: $ai.settings.confirmMode) {
+                            ForEach(AICommandConfirmMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .onChange(of: ai.settings.confirmMode) { _, mode in
+                            ai.settings.confirmCommands = mode != .destructiveOnly
+                        }
+                        Text(ai.settings.confirmMode.detail)
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Picker("执行超时", selection: $ai.settings.commandTimeoutSeconds) {
                             ForEach(AIChatSettings.timeoutOptions, id: \.self) { seconds in
                                 Text("\(seconds / 60) 分钟").tag(seconds)

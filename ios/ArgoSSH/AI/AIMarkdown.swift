@@ -236,12 +236,12 @@ struct AIMarkdownView: View {
     private func blockView(_ block: AIMarkdownBlock) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(AIInlineMarkdown.attributed(text))
-                .font(level <= 1 ? .title3.bold() : (level == 2 ? .headline : .subheadline.bold()))
-                .textSelection(.enabled)
+            AISelectableText(markdownInline: text,
+                             baseFont: level <= 1 ? AIFont.title3Bold()
+                                 : (level == 2 ? AIFont.headline() : AIFont.subheadlineBold()),
+                             baseColor: .label)
         case .paragraph(let text):
-            Text(AIInlineMarkdown.attributed(text))
-                .textSelection(.enabled)
+            AISelectableText(markdownInline: text, baseFont: AIFont.body(), baseColor: .label)
         case .list(let items, let ordered):
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
@@ -249,8 +249,8 @@ struct AIMarkdownView: View {
                         Text(ordered ? "\(index + 1)." : "•")
                             .foregroundStyle(GlassTheme.accent)
                             .font(.body.bold())
-                        Text(AIInlineMarkdown.attributed(item))
-                            .textSelection(.enabled)
+                        AISelectableText(markdownInline: item, baseFont: AIFont.body(),
+                                         baseColor: .label)
                     }
                 }
             }
@@ -259,10 +259,8 @@ struct AIMarkdownView: View {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(GlassTheme.accent.opacity(0.7))
                     .frame(width: 3)
-                Text(AIInlineMarkdown.attributed(text))
-                    .foregroundStyle(.secondary)
-                    .italic()
-                    .textSelection(.enabled)
+                AISelectableText(markdownInline: text, baseFont: AIFont.footnoteItalic(),
+                                 baseColor: .secondaryLabel)
             }
         case .code(let language, let code):
             AICodeBlockView(language: language, code: code)
@@ -350,10 +348,8 @@ struct AICodeBlockView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            Text(code)
-                .font(.system(.callout, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.92))
-                .textSelection(.enabled)
+            AISelectableText(text: code, font: AIFont.monoCallout(),
+                             color: UIColor.white.withAlphaComponent(0.92))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
@@ -379,9 +375,8 @@ struct AIMermaidView: View {
                 AIMermaidWebView(code: code)
                 if showSource {
                     ScrollView {
-                        Text(code)
-                            .font(.system(.callout, design: .monospaced))
-                            .textSelection(.enabled)
+                        AISelectableText(text: code, font: AIFont.monoCallout(),
+                                         color: .label)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding()
                     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 思考卡（灰色斜体小字，可折叠，默认折叠）
 
@@ -28,11 +29,8 @@ struct AIReasoningView: View {
             }
             .buttonStyle(.plain)
             if expanded {
-                Text(text)
-                    .font(.footnote)
-                    .italic()
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                AISelectableText(text: text, font: AIFont.footnoteItalic(),
+                                 color: .secondaryLabel)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -118,19 +116,16 @@ struct AIScriptCard: View {
                     Spacer()
                     AICopyButton(text: command)
                 }
-                Text(command)
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .textSelection(.enabled)
+                AISelectableText(text: command, font: AIFont.monoCallout(),
+                                 color: UIColor.white.withAlphaComponent(0.92))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color(red: 0.07, green: 0.07, blue: 0.12)))
             } else {
-                Text(AIToolCardLogic.preview(command))
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(AIToolCardLogic.previewLineLimit)
+                AISelectableText(text: AIToolCardLogic.preview(command),
+                                 font: AIFont.monoCaption(), color: .secondaryLabel,
+                                 maxLines: AIToolCardLogic.previewLineLimit)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -184,11 +179,10 @@ struct AIToolOutputCard: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(expanded ? "折叠工具输出" : "展开工具输出")
                 }
-                Text(expanded ? output : AIToolCardLogic.preview(output))
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(Color.primary.opacity(0.72))
-                    .lineLimit(expanded ? nil : AIToolCardLogic.previewLineLimit)
-                    .textSelection(.enabled)
+                AISelectableText(text: expanded ? output : AIToolCardLogic.preview(output),
+                                 font: AIFont.monoCaption(),
+                                 color: UIColor.label.withAlphaComponent(0.72),
+                                 maxLines: expanded ? 0 : AIToolCardLogic.previewLineLimit)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

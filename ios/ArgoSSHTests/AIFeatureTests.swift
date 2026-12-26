@@ -73,7 +73,7 @@ final class AIFeatureTests: XCTestCase {
 
     func testDefaultSettings() {
         let s = AIChatSettings()
-        XCTAssertTrue(s.confirmCommands, "命令确认默认开")
+        XCTAssertEqual(s.confirmMode, .oncePerTurn, "命令确认默认每轮一次")
         XCTAssertEqual(s.commandTimeoutSeconds, 180)
         XCTAssertEqual(s.maxToolRounds, 50)
         XCTAssertFalse(s.socks5Enabled)
@@ -113,7 +113,7 @@ final class AIFeatureTests: XCTestCase {
         XCTAssertEqual(settings.maxOutputTokens, 0, "不在选项里的旧值归无限制")
         XCTAssertEqual(settings.replyLanguage, "自动")
         XCTAssertEqual(settings.userAgentMode, "自定义")
-        XCTAssertTrue(settings.confirmCommands)
+        XCTAssertEqual(settings.confirmMode, .oncePerTurn, "旧 JSON 无确认字段走新默认")
     }
 
     func testSkillNameValidation() {
@@ -445,5 +445,103 @@ final class AIFeatureTests: XCTestCase {
         // 只带名称：没有 user@host:port 形式、没有密码/API Key 字段值
         XCTAssertNil(prompt.range(of: #"\w+@[\w.-]+:\d+"#, options: .regularExpression))
         XCTAssertFalse(prompt.contains("root@"))
+    }
+
+    // MARK: - 命令确认策略
+
+    func testConfirmPolicyDecisions() {
+        // 只读巡检永远不确认（三种策略都一样）
+        for mode in AICommandConfirmMode.allCases {
+            XCTAssertEqual(AIConfirmPolicy.decide(mode: mode, isReadOnly: true,
+                                                  isDestructive: false,
+                                                  alreadyConfirmedThisTurn: false), .execute)
+        }
+        // 破坏性永远标红二次确认，哪怕本轮已确认过普通命令
+        for mode in AICommandConfirmMode.allCases {
+            XCTAssertEqual(AIConfirmPolicy.decide(mode: mode, isReadOnly: false,
+                                                  isDestructive: true,
+                                                  alreadyConfirmedThisTurn: true),
+                           .confirmDestructive)
+        }
+        // 每次确认
+        XCTAssertEqual(AIConfirmPolicy.decide(mode: .everyTime, isReadOnly: false,
+                                              isDestructive: false,
+                                              alreadyConfirmedThisTurn: true), .confirm)
+        // 每轮一次：第一条确认，后续自动执行
+        XCTAssertEqual(AIConfirmPolicy.decide(mode: .oncePerTurn, isReadOnly: false,
+                                              isDestructive: false,
+                                              alreadyConfirmedThisTurn: false), .confirm)
+        XCTAssertEqual(AIConfirmPolicy.decide(mode: .oncePerTurn, isReadOnly: false,
+                                              isDestructive: false,
+                                              alreadyConfirmedThisTurn: true), .execute)
+        // 仅破坏性：普通命令直接执行
+        XCTAssertEqual(AIConfirmPolicy.decide(mode: .destructiveOnly, isReadOnly: false,
+                                              isDestructive: false,
+                                              alreadyConfirmedThisTurn: false), .execute)
+        XCTAssertEqual(AICommandConfirmMode.allCases.map(\.title),
+                       ["每次确认", "每轮对话确认一次", "仅破坏性确认"])
+    }
+
+    func testConfirmModeLegacyMigration() throws {
+        // 旧版 confirmCommands=false → 仅破坏性确认
+        let off = try JSONDecoder().decode(
+            AIChatSettings.self,
+            from: Data(#"{"confirmCommands":false}"#.utf8))
+        XCTAssertEqual(off.confirmMode, .destructiveOnly)
+        // 旧版 confirmCommands=true → 每轮一次（不再每条弹窗）
+        let on = try JSONDecoder().decode(
+            AIChatSettings.self,
+            from: Data(#"{"confirmCommands":true}"#.utf8))
+        XCTAssertEqual(on.confirmMode, .oncePerTurn)
+        // 新版字段优先于旧开关
+        let new = try JSONDecoder().decode(
+            AIChatSettings.self,
+            from: Data(#"{"confirmCommands":false,"confirmMode":"everyTime"}"#.utf8))
+        XCTAssertEqual(new.confirmMode, .everyTime)
+        // 往返编码不丢
+        var settings = AIChatSettings()
+        settings.confirmMode = .everyTime
+        settings.confirmCommands = true
+        let roundTrip = try JSONDecoder().decode(
+            AIChatSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertEqual(roundTrip.confirmMode, .everyTime)
+    }
+
+    func testReadOnlyChainValidation() {
+        XCTAssertTrue(DangerCommandGuard.isReadOnly("df -h; free -m; uptime"))
+        XCTAssertTrue(DangerCommandGuard.isReadOnly("ps aux | grep nginx | head -20"))
+        XCTAssertTrue(DangerCommandGuard.isReadOnly("echo ===; systemctl status nginx"))
+        // 链式混入写命令不算只读（免确认不能被绕过）
+        XCTAssertFalse(DangerCommandGuard.isReadOnly("ls -la; rm -rf /tmp/cache"))
+        XCTAssertFalse(DangerCommandGuard.isReadOnly("df -h && systemctl restart nginx"))
+        XCTAssertFalse(DangerCommandGuard.isReadOnly("cat /etc/hosts > /tmp/x"))
+        XCTAssertFalse(DangerCommandGuard.isReadOnly("echo $(rm -rf /tmp/cache)"))
+    }
+
+    // MARK: - 回到底部浮钮可见性
+
+    func testBackToBottomButtonVisibility() {
+        // 在底部：隐藏
+        XCTAssertFalse(AIScrollBottomLogic.showsBackToBottomButton(
+            distanceFromBottom: 0, wasNearBottom: true))
+        XCTAssertFalse(AIScrollBottomLogic.showsBackToBottomButton(
+            distanceFromBottom: 20, wasNearBottom: false))
+        // 明显不在底部：稳定显示（与跟随状态无关）
+        XCTAssertTrue(AIScrollBottomLogic.showsBackToBottomButton(
+            distanceFromBottom: 200, wasNearBottom: true))
+        XCTAssertTrue(AIScrollBottomLogic.showsBackToBottomButton(
+            distanceFromBottom: 200, wasNearBottom: false))
+        // 滞回区（30~90）：保持原状态，不闪烁
+        XCTAssertFalse(AIScrollBottomLogic.showsBackToBottomButton(
+            distanceFromBottom: 60, wasNearBottom: true),
+            "流式增长短暂离底不闪出按钮")
+        XCTAssertTrue(AIScrollBottomLogic.showsBackToBottomButton(
+            distanceFromBottom: 60, wasNearBottom: false),
+            "已显示时中间距离不消失")
+        // 滑回底部附近才隐藏
+        XCTAssertTrue(AIScrollBottomLogic.isNearBottom(
+            distanceFromBottom: AIScrollBottomLogic.hideThreshold, wasNearBottom: false))
+        XCTAssertFalse(AIScrollBottomLogic.isNearBottom(
+            distanceFromBottom: AIScrollBottomLogic.showThreshold, wasNearBottom: true))
     }
 }

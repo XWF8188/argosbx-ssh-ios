@@ -100,6 +100,69 @@ enum AIReasoningEffort: String, Codable, CaseIterable, Identifiable {
     var apiValue: String? { self == .off ? nil : rawValue }
 }
 
+/// 命令确认策略：普通命令多久确认一次。破坏性命令永远标红二次确认，
+/// 拦截名单永远拒绝，只读巡检永远不确认——这三条不随策略变。
+enum AICommandConfirmMode: String, Codable, CaseIterable, Identifiable {
+    case everyTime        // 每次确认
+    case oncePerTurn      // 每轮对话确认一次（默认）
+    case destructiveOnly  // 仅破坏性确认
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .everyTime: return "每次确认"
+        case .oncePerTurn: return "每轮对话确认一次"
+        case .destructiveOnly: return "仅破坏性确认"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .everyTime: return "每条普通命令执行前都弹窗确认。"
+        case .oncePerTurn: return "同一轮对话第一条普通命令确认后，本轮后续普通命令自动执行；发新消息的下一轮重新确认。"
+        case .destructiveOnly: return "普通命令直接执行，只有破坏性命令才弹窗。"
+        }
+    }
+}
+
+/// 确认决策（纯逻辑，可单测）
+enum AIConfirmPolicy {
+    enum Decision: Equatable {
+        case execute            // 直接执行
+        case confirm            // 普通确认弹窗
+        case confirmDestructive // 标红二次确认
+    }
+
+    static func decide(mode: AICommandConfirmMode,
+                       isReadOnly: Bool,
+                       isDestructive: Bool,
+                       alreadyConfirmedThisTurn: Bool) -> Decision {
+        if isDestructive { return .confirmDestructive }
+        if isReadOnly { return .execute }
+        switch mode {
+        case .everyTime: return .confirm
+        case .oncePerTurn: return alreadyConfirmedThisTurn ? .execute : .confirm
+        case .destructiveOnly: return .execute
+        }
+    }
+}
+
+/// 回到底部浮钮可见性（纯逻辑，可单测）：只看距底部距离，不看跟随状态。
+/// 滞回防闪烁：离底超过 90 才显示，回到 30 以内才隐藏，
+/// 流式增长/键盘弹出造成的中间距离不会让按钮反复出现消失。
+enum AIScrollBottomLogic {
+    static let showThreshold: Double = 90
+    static let hideThreshold: Double = 30
+
+    static func isNearBottom(distanceFromBottom: Double, wasNearBottom: Bool) -> Bool {
+        if distanceFromBottom <= hideThreshold { return true }
+        if distanceFromBottom >= showThreshold { return false }
+        return wasNearBottom
+    }
+
+    static func showsBackToBottomButton(distanceFromBottom: Double, wasNearBottom: Bool) -> Bool {
+        !isNearBottom(distanceFromBottom: distanceFromBottom, wasNearBottom: wasNearBottom)
+    }
+}
+
 struct AIChatSettings: Codable, Equatable {
     var systemPrompt: String = "你是 ArgoSSH 内置的服务器运维助手。回答简洁准确；涉及服务器操作时先说明再执行，优先只读巡检。"
     var temperatureEnabled: Bool = true
@@ -107,7 +170,9 @@ struct AIChatSettings: Codable, Equatable {
     var maxOutputTokens: Int = 0               // 0 = 无限制；可选 500/2000/8000
     var reasoningEffort: AIReasoningEffort = .medium
     var replyLanguage: String = "自动"
-    var confirmCommands: Bool = true           // 命令确认开关，默认开
+    var confirmMode: AICommandConfirmMode = .oncePerTurn  // 命令确认策略，默认每轮一次
+    /// 旧版开关（兼容解码/降级）：true=要确认，false=仅破坏性。confirmMode 为准。
+    var confirmCommands: Bool = true
     var commandTimeoutSeconds: Int = 180       // 执行超时，默认 3 分钟
     var browserSkillEnabled: Bool = false      // 浏览器技能，默认关
     var maxToolRounds: Int = 50                // 工具轮数上限
@@ -138,7 +203,15 @@ extension AIChatSettings {
         reasoningEffort = try c.decodeIfPresent(AIReasoningEffort.self, forKey: .reasoningEffort) ?? d.reasoningEffort
         replyLanguage = try c.decodeIfPresent(String.self, forKey: .replyLanguage) ?? d.replyLanguage
         if !Self.languageOptions.contains(replyLanguage) { replyLanguage = "自动" }
-        confirmCommands = try c.decodeIfPresent(Bool.self, forKey: .confirmCommands) ?? d.confirmCommands
+        let legacyConfirm = try c.decodeIfPresent(Bool.self, forKey: .confirmCommands)
+        if let mode = try c.decodeIfPresent(AICommandConfirmMode.self, forKey: .confirmMode) {
+            confirmMode = mode
+        } else if legacyConfirm == false {
+            confirmMode = .destructiveOnly   // 旧版关了确认开关
+        } else {
+            confirmMode = .oncePerTurn       // 旧版开着/无字段 → 新默认每轮一次，不再每条弹窗
+        }
+        confirmCommands = confirmMode != .destructiveOnly
         commandTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .commandTimeoutSeconds) ?? d.commandTimeoutSeconds
         browserSkillEnabled = try c.decodeIfPresent(Bool.self, forKey: .browserSkillEnabled) ?? d.browserSkillEnabled
         maxToolRounds = try c.decodeIfPresent(Int.self, forKey: .maxToolRounds) ?? d.maxToolRounds
@@ -346,23 +419,49 @@ enum DangerCommandGuard {
         return nil
     }
 
-    /// 只读巡检命令（inspect_server 只允许这类开头）。
+    /// 只读巡检命令（inspect_server 只允许这类，且免确认）。
+    /// 按 ; && || | 拆段逐段验开头，防止 `ls; rm …` 这类链式命令混进免确认。
     static func isReadOnly(_ command: String) -> Bool {
-        let first = command.trimmingCharacters(in: .whitespaces)
-            .split(separator: " ").first.map(String.init)?.lowercased() ?? ""
+        if command.contains(">") || command.contains("$(") || command.contains("`")
+            || blockReason(for: command) != nil { return false }
         let allowed: Set<String> = ["df", "du", "free", "uptime", "top", "ps", "ss", "netstat",
             "systemctl", "journalctl", "docker", "ls", "cat", "tail", "head", "grep", "uname",
-            "hostname", "whoami", "id", "ip", "ping", "curl", "lsblk", "vmstat", "iostat", "env", "date"]
-        guard allowed.contains(first) else { return false }
-        // 含写重定向/管道到 shell 的不算只读
-        if command.contains(">") || blockReason(for: command) != nil { return false }
-        if first == "systemctl" {
-            let ok = ["status", "is-active", "is-enabled", "list-units", "show"]
-            return ok.contains { command.contains("systemctl \($0)") } || command == "systemctl"
-        }
-        if first == "docker" {
-            let ok = ["ps", "stats", "images", "logs", "inspect", "version", "info"]
-            return ok.contains { command.contains("docker \($0)") }
+            "hostname", "whoami", "id", "ip", "ping", "curl", "lsblk", "vmstat", "iostat",
+            "env", "date", "echo", "printf", "wc", "sort", "stat", "file",
+            "which", "readlink", "mount", "lsmod", "dmesg", "last", "w", "who"]
+        let segments = command
+            .replacingOccurrences(of: "&&", with: ";")
+            .replacingOccurrences(of: "||", with: ";")
+            .split(whereSeparator: { ";|\n".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !segments.isEmpty else { return false }
+        for segment in segments {
+            // 去掉前导环境变量赋值（FOO=bar cmd）
+            var words = segment.split(separator: " ").map(String.init)
+            while let first = words.first, first.contains("="),
+                  !first.hasPrefix("-"), words.count > 1 {
+                words.removeFirst()
+            }
+            guard let first = words.first?.lowercased(), allowed.contains(first) else {
+                return false
+            }
+            if first == "systemctl" {
+                let ok = ["status", "is-active", "is-enabled", "list-units", "show"]
+                guard ok.contains(where: { segment.contains("systemctl \($0)") })
+                        || segment == "systemctl" else { return false }
+            }
+            if first == "docker" {
+                let ok = ["ps", "stats", "images", "logs", "inspect", "version", "info"]
+                guard ok.contains(where: { segment.contains("docker \($0)") }) else {
+                    return false
+                }
+            }
+            if first == "ip" {
+                let bad = ["add", "del", "delete", "flush", "set"]
+                guard !bad.contains(where: { segment.contains(" \($0) ") || segment.hasSuffix(" \($0)") })
+                else { return false }
+            }
         }
         return true
     }
