@@ -299,35 +299,60 @@ struct AIChatSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: GlassTheme.cardSpacing) {
-                GlassCard(title: "系统提示词") {
-                    TextEditor(text: $ai.settings.systemPrompt)
-                        .frame(minHeight: 90)
-                        .scrollContentBackground(.hidden)
-                        .glassField()
+            VStack(alignment: .leading, spacing: 18) {
+                section("系统提示词",
+                        "每次对话开始时先发给助手的一段话，用来定它的角色和规矩，比如「你是运维助手，回答简洁」。留空就用默认提示词。") {
+                    GlassCard {
+                        TextEditor(text: $ai.settings.systemPrompt)
+                            .frame(minHeight: 90)
+                            .scrollContentBackground(.hidden)
+                            .glassField()
+                    }
                 }
-                GlassCard(title: "生成参数") {
-                    VStack(spacing: 12) {
-                        Toggle("温度", isOn: $ai.settings.temperatureEnabled)
-                            .tint(GlassTheme.accent)
-                        if ai.settings.temperatureEnabled {
-                            HStack {
-                                Slider(value: $ai.settings.temperature, in: 0...1, step: 0.01)
-                                Text(String(format: "%.2f", ai.settings.temperature))
-                                    .monospacedDigit().frame(width: 44, alignment: .trailing)
+
+                section("温度",
+                        "控制回答的随机程度：数值越低越稳重、每次回答越一致；越高越发散、更有创意。关闭后不发送这个参数，用服务商默认值。") {
+                    GlassCard {
+                        VStack(spacing: 12) {
+                            Toggle("启用温度", isOn: $ai.settings.temperatureEnabled)
+                                .tint(GlassTheme.accent)
+                            if ai.settings.temperatureEnabled {
+                                HStack {
+                                    Slider(value: $ai.settings.temperature, in: 0...1, step: 0.01)
+                                    Text(String(format: "%.2f", ai.settings.temperature))
+                                        .monospacedDigit().frame(width: 44, alignment: .trailing)
+                                }
                             }
                         }
+                    }
+                }
+
+                section("最大输出",
+                        "限制助手一次回复最多写多长（按 Token 算，约等于字数）。无限制就是不设上限，由模型自己决定；设小了长回答会被截断。") {
+                    GlassCard {
                         Picker("最大输出", selection: $ai.settings.maxOutputTokens) {
                             Text("无限制").tag(0)
                             Text("500").tag(500)
                             Text("2000").tag(2000)
                             Text("8000").tag(8000)
                         }
+                    }
+                }
+
+                section("推理强度",
+                        "让支持深度思考的模型想多久再回答：越高想得越久、通常越准，但更慢、更耗 Token。不支持思考的模型会忽略这一项。") {
+                    GlassCard {
                         Picker("推理强度", selection: $ai.settings.reasoningEffort) {
                             ForEach(AIReasoningEffort.allCases) { e in
                                 Text(e.title).tag(e)
                             }
                         }
+                    }
+                }
+
+                section("回复语言",
+                        "要求助手用什么语言回复。选「自动」时跟随你提问的语言。") {
+                    GlassCard {
                         Picker("回复语言", selection: $ai.settings.replyLanguage) {
                             ForEach(AIChatSettings.languageOptions, id: \.self) { lang in
                                 Text(lang).tag(lang)
@@ -335,30 +360,54 @@ struct AIChatSettingsView: View {
                         }
                     }
                 }
-                GlassCard(title: "服务器命令", footer: "只读巡检不确认。破坏性命令（删文件、停服务、改防火墙等）永远标红二次确认；危险命令（删根目录、格式化、关机等）始终拦截。") {
-                    VStack(spacing: 12) {
-                        Picker("命令确认", selection: $ai.settings.confirmMode) {
-                            ForEach(AICommandConfirmMode.allCases) { mode in
-                                Text(mode.title).tag(mode)
+
+                section("服务器技能",
+                        "允许助手在聊天所选的服务器上使用服务器命令工具。命令确认三档：每次确认是每条普通命令都弹窗；每轮对话确认一次是本轮第一条确认后后续自动执行、发新消息重新确认；仅破坏性确认是普通命令直接执行。只读巡检不确认；破坏性命令（删文件、停服务、改防火墙等）永远标红二次确认；危险命令（删根目录、格式化、关机等）始终拦截。") {
+                    GlassCard {
+                        VStack(spacing: 12) {
+                            Picker("确认服务器命令", selection: $ai.settings.confirmMode) {
+                                ForEach(AICommandConfirmMode.allCases) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
                             }
+                            .onChange(of: ai.settings.confirmMode) { _, mode in
+                                ai.settings.confirmCommands = mode != .destructiveOnly
+                            }
+                            Text(ai.settings.confirmMode.detail)
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .onChange(of: ai.settings.confirmMode) { _, mode in
-                            ai.settings.confirmCommands = mode != .destructiveOnly
-                        }
-                        Text(ai.settings.confirmMode.detail)
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Picker("执行超时", selection: $ai.settings.commandTimeoutSeconds) {
+                    }
+                }
+
+                section("执行超时",
+                        "execute_script 和 inspect_server 每条命令的超时时间。命令跑超过这个时间还没结束，就会被停掉并把已有输出交回助手。") {
+                    GlassCard {
+                        Picker("超时", selection: $ai.settings.commandTimeoutSeconds) {
                             ForEach(AIChatSettings.timeoutOptions, id: \.self) { seconds in
                                 Text("\(seconds / 60) 分钟").tag(seconds)
                             }
                         }
-                        Toggle("浏览器技能", isOn: $ai.settings.browserSkillEnabled)
+                    }
+                }
+
+                section("浏览器技能",
+                        "允许助手在内置浏览器中打开网页、查看标签页并运行 JavaScript，网页内容会脱敏后交回助手。默认关闭。") {
+                    GlassCard {
+                        Toggle("启用浏览器技能", isOn: $ai.settings.browserSkillEnabled)
                             .tint(GlassTheme.accent)
+                    }
+                }
+
+                section("用户技能",
+                        "创建和管理自定义技能。启用的技能会按需提供给助手，聊天里输入 / 也可直接使用。") {
+                    GlassCard {
                         NavigationLink {
                             AISkillsView()
                         } label: {
                             HStack {
+                                Image(systemName: "wand.and.stars")
+                                    .foregroundStyle(GlassTheme.accent)
                                 Text("用户技能")
                                 Spacer()
                                 Text("已启用 \(ai.enabledSkills.count)/\(ai.skills.count)")
@@ -368,56 +417,71 @@ struct AIChatSettingsView: View {
                             }
                         }
                         .foregroundStyle(.primary)
-                        Picker("工具轮数上限", selection: $ai.settings.maxToolRounds) {
+                    }
+                }
+
+                section("工具轮数",
+                        "每条消息允许的最大工具调用轮数，达到后助手会暂停。发送新消息即可继续。") {
+                    GlassCard {
+                        Picker("轮数", selection: $ai.settings.maxToolRounds) {
                             ForEach(AIChatSettings.toolRoundOptions, id: \.self) { rounds in
                                 Text("\(rounds)").tag(rounds)
                             }
                         }
                     }
                 }
-                GlassCard(title: "User Agent", footer: "自定义 User-Agent 会随每个 AI 请求发送。部分服务商仅向特定客户端应用提供某些模型。") {
-                    VStack(spacing: 10) {
-                        Picker("User Agent", selection: $ai.settings.userAgentMode) {
-                            Text("默认").tag("默认")
-                            Text("自定义").tag("自定义")
-                        }
-                        if ai.settings.userAgentMode == "自定义" {
-                            TextField("自定义 User Agent", text: $ai.settings.customUserAgent)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .glassField()
+
+                section("User Agent",
+                        "自定义 User-Agent 会随每个 AI 请求发送。部分服务商仅向特定客户端应用提供某些模型，遇到模型不可用时可试着改这个。") {
+                    GlassCard {
+                        VStack(spacing: 10) {
+                            Picker("User Agent", selection: $ai.settings.userAgentMode) {
+                                Text("默认").tag("默认")
+                                Text("自定义").tag("自定义")
+                            }
+                            if ai.settings.userAgentMode == "自定义" {
+                                TextField("自定义 User Agent", text: $ai.settings.customUserAgent)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .glassField()
+                            }
                         }
                     }
                 }
-                GlassCard(title: "网络 · SOCKS5 代理", footer: "开启后 AI 请求走 SOCKS5 代理。密码只存 Keychain。") {
-                    VStack(spacing: 10) {
-                        Picker("选择代理", selection: $ai.settings.socks5Selection) {
-                            Text("无").tag("无")
-                            Text("自定义 SOCKS5").tag("自定义 SOCKS5")
-                        }
-                        .onChange(of: ai.settings.socks5Selection) { _, selection in
-                            ai.settings.socks5Enabled = selection != "无"
-                        }
-                        if ai.settings.socks5Selection != "无" {
-                            TextField("代理主机", text: $ai.settings.socks5Host)
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .glassField()
-                            HStack {
-                                Text("端口")
-                                Spacer()
-                                TextField("1080", value: $ai.settings.socks5Port, format: .number)
-                                    .keyboardType(.numberPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 110)
-                                    .glassField()
+
+                section("网络",
+                        "适用于聊天和模型列表请求。内置浏览器不走这个代理。代理密码只存 Keychain，不进聊天记录。") {
+                    GlassCard {
+                        VStack(spacing: 10) {
+                            Toggle("使用 SOCKS5 代理", isOn: Binding(
+                                get: { ai.settings.socks5Selection != "无" },
+                                set: { ai.settings.socks5Selection = $0 ? "自定义 SOCKS5" : "无" }
+                            ))
+                            .tint(GlassTheme.accent)
+                            .onChange(of: ai.settings.socks5Selection) { _, selection in
+                                ai.settings.socks5Enabled = selection != "无"
                             }
-                            TextField("用户名（可空）", text: $ai.settings.socks5Username)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .glassField()
-                            SecureField("密码（可空）", text: $socks5Password).glassField()
+                            if ai.settings.socks5Selection != "无" {
+                                TextField("代理主机", text: $ai.settings.socks5Host)
+                                    .keyboardType(.URL)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .glassField()
+                                HStack {
+                                    Text("端口")
+                                    Spacer()
+                                    TextField("1080", value: $ai.settings.socks5Port, format: .number)
+                                        .keyboardType(.numberPad)
+                                        .multilineTextAlignment(.trailing)
+                                        .frame(width: 110)
+                                        .glassField()
+                                }
+                                TextField("用户名（可空）", text: $ai.settings.socks5Username)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .glassField()
+                                SecureField("密码（可空）", text: $socks5Password).glassField()
+                            }
                         }
                     }
                 }
@@ -434,6 +498,22 @@ struct AIChatSettingsView: View {
             ai.saveSettings()
         }
         .onChange(of: ai.settings) { _, _ in ai.saveSettings() }
+    }
+
+    /// 照参考图布局：分区标题（卡外）+ 控件卡 + 下方灰色功能解释。
+    @ViewBuilder
+    private func section<Content: View>(_ title: String, _ explanation: String,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.secondary)
+            content()
+            Text(explanation)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
