@@ -104,7 +104,7 @@ final class AIFeatureTests: XCTestCase {
 
     func testOldJSONStillDecodes() throws {
         // 旧版 JSON 没有 protocolKind/新设置字段，必须能解码并给默认值
-        let providerJSON = #"{\"id\":\"11111111-1111-1111-1111-111111111111\",\"kind\":\"anthropic\",\"name\":\"Anthropic\",\"baseURL\":\"https://api.anthropic.com/v1\",\"models\":[\"claude-sonnet-4-5\"],\"selectedModel\":\"claude-sonnet-4-5\"}"#
+        let providerJSON = #"{"id":"11111111-1111-1111-1111-111111111111","kind":"anthropic","name":"Anthropic","baseURL":"https://api.anthropic.com/v1","models":["claude-sonnet-4-5"],"selectedModel":"claude-sonnet-4-5"}"#
         let provider = try JSONDecoder().decode(AIProviderConfig.self, from: Data(providerJSON.utf8))
         XCTAssertEqual(provider.protocolKind, .anthropicMessages)
         let settingsJSON = #"{"temperature":1.7,"maxOutputTokens":4096,"replyLanguage":"简体中文","customUserAgent":"MyUA"}"#
