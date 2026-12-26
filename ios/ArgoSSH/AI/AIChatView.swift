@@ -120,7 +120,7 @@ final class AIChatEngine: ObservableObject {
                     system: AICompactLogic.summaryInstruction,
                     history: [AIMessage(role: .user,
                                         content: AICompactLogic.transcript(messages: original,
-                                                           knownSecrets: knownSecrets(ai: ai, server: nil)))],
+                                                           knownSecrets: knownSecrets(ai: ai, server: lastContext?.server)))],
                     toolsEnabled: false) {
                     switch event {
                     case .textDelta(let delta): summary += delta
@@ -725,6 +725,7 @@ struct AIChatView: View {
                                         Text(model)
                                     }
                                 }
+                                .disabled(engine.isStreaming)
                             }
                             if provider.models.isEmpty {
                                 Text("没有模型，先同步或手动添加")
@@ -796,9 +797,7 @@ struct AIChatView: View {
             }, onDelete: { conversation in
                 let fallback = ai.openConversations.first { $0.id != conversation.id }
                 sessions.closeEngine(conversation.id, fallback: fallback)
-                if sessions.current.conversation.messages.isEmpty {
-                    selectedServerID = sessions.current.conversation.serverID ?? selectedServerID
-                }
+                selectedServerID = sessions.current.conversation.serverID ?? selectedServerID
             })
         }
         .sheet(isPresented: $showOpenChats) {
@@ -810,6 +809,7 @@ struct AIChatView: View {
                onClose: { conversation in
                 let fallback = ai.openConversations.first { $0.id != conversation.id }
                 sessions.closeEngine(conversation.id, fallback: fallback)
+                selectedServerID = sessions.current.conversation.serverID ?? selectedServerID
             })
         }
         .sheet(isPresented: $showSentMessages) {

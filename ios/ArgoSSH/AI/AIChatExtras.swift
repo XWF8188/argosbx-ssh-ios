@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import CoreFoundation
 import UIKit
 import UniformTypeIdentifiers
 
@@ -804,7 +805,9 @@ enum AIAttachmentLoader {
     static func decodeText(_ data: Data) -> String? {
         let slice = data.prefix(200_000)
         if let text = String(data: slice, encoding: .utf8) { return text }
-        if let text = String(data: slice, encoding: .utf16) { return text }
+        // UTF-16 只认 BOM，免得把 GBK 字节误解成 UTF-16 乱码
+        if slice.starts(with: [0xFF, 0xFE]) || slice.starts(with: [0xFE, 0xFF]),
+           let text = String(data: slice, encoding: .utf16) { return text }
         let gb18030 = String.Encoding(rawValue:
             CFStringConvertEncodingToNSStringEncoding(
                 CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))

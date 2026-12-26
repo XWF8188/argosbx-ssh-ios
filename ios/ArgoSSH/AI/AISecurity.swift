@@ -217,9 +217,8 @@ enum AIDestructiveGuard {
         let c = DangerCommandGuard.normalized(command)
         let patterns: [(String, String)] = [
             (#"\brm\s+(-[a-z]+\s+)+"#, "删除文件（rm 带参数）"),
-            (#"(^|[;&|]\s*)rm\s+\S"#, "删除文件（rm）"),
-            (#"\bkill\s+(-\d+\s+|-s\s+\S+\s+)?\d+"#, "杀进程（kill）"),
-            (#"\bkill\s+(-\d+|-s\s+\S+)\s"#, "杀进程（kill）"),
+            (#"\brm\s+\S"#, "删除文件（rm）"),
+            (#"\bkill\s+\S"#, "杀进程（kill）"),
             (#"\bcp\b[^|;]*\s/dev/null\s+\S"#, "用 /dev/null 覆盖文件（cp）"),
             (#"\b(mke2fs|mkswap)\b"#, "格式化文件系统/交换区"),
             (#"\biptables\b[^|;]*\s-F\b"#, "清空防火墙规则（iptables）"),
@@ -328,9 +327,11 @@ enum AISystemPromptBuilder {
             parts.append(memorySection)
         }
         for skill in skills {
-            parts.append("技能「\(skill.name)」：\(skill.description)\n\(skill.instructions)")
+            parts.append("技能「\(skill.name)」："
+                + AISecretRedactor.redacted(skill.description)
+                + "\n" + AISecretRedactor.redacted(skill.instructions))
         }
-        if let extra { parts.append(extra) }
+        if let extra { parts.append(AISecretRedactor.redacted(extra)) }
         return parts.joined(separator: "\n\n")
     }
 }

@@ -380,7 +380,7 @@ enum AIMemoryLogic {
             lines.append("记忆库目前是空的。")
         } else {
             lines.append("已有记忆：")
-            lines += entries.map { "- \($0.content)" }
+            lines += entries.map { "- \(AISecretRedactor.redacted($0.content))" }
         }
         return lines.joined(separator: "\n")
     }
@@ -656,7 +656,7 @@ enum DangerCommandGuard {
                 var targets: [String] = []
                 for w in rest {
                     if w.hasPrefix("-"), w.count > 1, targets.isEmpty {
-                        flags += w.dropFirst()
+                        flags += String(w.dropFirst())
                     } else { targets.append(w) }
                 }
                 let dangerous: Set<String> = ["/", "/*", "~", "~/", "$home", "$home/",
