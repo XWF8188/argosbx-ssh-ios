@@ -259,7 +259,7 @@ struct AISkillPanelView: View {
                                 Spacer()
                                 Text(skill.isEnabled ? "已启用" : "已禁用，不能调用")
                                     .font(.caption)
-                                    .foregroundStyle(skill.isEnabled ? .secondary : .orange)
+                                    .foregroundStyle(skill.isEnabled ? Color.secondary : Color.orange)
                             }
                             .opacity(skill.isEnabled ? 1 : 0.55)
                             .contentShape(Rectangle())
