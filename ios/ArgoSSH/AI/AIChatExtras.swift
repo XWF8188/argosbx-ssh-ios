@@ -11,6 +11,10 @@ struct AIOpenChatsView: View {
     var currentID: UUID
     var onPick: (AIConversation) -> Void
     var onNew: () -> Void
+    /// 生成中/待确认徽标（引擎状态，聊天页传入）
+    var badge: (UUID) -> String? = { _ in nil }
+    /// 关闭会话时处理引擎（停流/切走当前会话）
+    var onClose: (AIConversation) -> Void = { _ in }
 
     var body: some View {
         NavigationStack {
@@ -31,11 +35,22 @@ struct AIOpenChatsView: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                if let badgeText = badge(conversation.id) {
+                                    Text(badgeText)
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(Capsule().fill(
+                                            badgeText == "待确认"
+                                                ? Color.orange.opacity(0.25)
+                                                : GlassTheme.accent.opacity(0.2)))
+                                        .foregroundStyle(badgeText == "待确认" ? .orange : GlassTheme.accent)
+                                }
                                 if conversation.id == currentID {
                                     Text("当前").font(.caption).foregroundStyle(GlassTheme.accent)
                                 }
                                 Button {
                                     ai.closeChat(conversation.id)
+                                    onClose(conversation)
                                 } label: { Image(systemName: "xmark.circle") }
                                 .buttonStyle(.glass)
                                 .accessibilityLabel("关闭这个聊天（不删历史）")
@@ -143,7 +158,8 @@ struct AIUsageDetailView: View {
                             row("总计", conversation.usage.totalTokens)
                             GlassDivider()
                             row("输入", conversation.usage.inputTokens)
-                            row("缓存输入", conversation.usage.cachedInputTokens)
+                            row("缓存读取（已含在输入内）", conversation.usage.cachedInputTokens)
+                            row("缓存写入（已含在输入内）", conversation.usage.cacheCreationTokens)
                             row("输出", conversation.usage.outputTokens)
                             GlassDivider()
                             HStack {
@@ -154,7 +170,12 @@ struct AIUsageDetailView: View {
                             HStack {
                                 Text("当前上下文")
                                 Spacer()
-                                Text(TokenUsage.format(conversation.contextTokens)).monospacedDigit()
+                                Text(TokenUsage.exact(conversation.contextTokens)).monospacedDigit()
+                            }
+                            if conversation.usage.requestCount == 0 {
+                                Text("服务商未返回 usage（或还没发过消息），这里的 0 不代表没消耗。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
@@ -177,7 +198,7 @@ struct AIUsageDetailView: View {
         HStack {
             Text(title)
             Spacer()
-            Text(TokenUsage.format(value)).monospacedDigit()
+            Text(TokenUsage.exact(value)).monospacedDigit()
         }
     }
 }
@@ -235,11 +256,14 @@ struct AISkillPanelView: View {
                                         .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                                 }
                                 Spacer()
-                                Text(skill.isEnabled ? "已启用" : "未启用")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(skill.isEnabled ? "已启用" : "已禁用，不能调用")
+                                    .font(.caption)
+                                    .foregroundStyle(skill.isEnabled ? .secondary : .orange)
                             }
+                            .opacity(skill.isEnabled ? 1 : 0.55)
                             .contentShape(Rectangle())
                             .onTapGesture {
+                                guard skill.isEnabled else { return }
                                 onPickSkill(skill)
                                 dismiss()
                             }
@@ -250,7 +274,7 @@ struct AISkillPanelView: View {
                     GlassCard {
                         VStack(alignment: .leading, spacing: 16) {
                             commandRow(icon: "trash", title: "/clear",
-                                       detail: "清空本次对话的全部消息") {
+                                       detail: "清空本次对话的全部消息，用量同时清零") {
                                 onRunCommand("/clear")
                                 dismiss()
                             }
@@ -436,6 +460,7 @@ struct AIBrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var browserTabs = AIBrowserTabs.shared
     @State private var urlText: String
+    @State private var addressError: String?
 
     init(initialURL: String = "") {
         _urlText = State(initialValue: initialURL)
@@ -455,7 +480,19 @@ struct AIBrowserView: View {
                         .buttonStyle(.glass)
                 }
                 .padding(.horizontal, GlassTheme.pagePadding)
-                .padding(.vertical, 10)
+                .padding(.top, 10)
+                if let addressError {
+                    Label(addressError, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, GlassTheme.pagePadding)
+                        .padding(.top, 6)
+                }
+                Text("AI 用 browser_open 时会打开网页并读取渲染后文本（不能点击/填表）。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, GlassTheme.pagePadding)
+                    .padding(.vertical, 8)
 
                 if !browserTabs.tabs.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -536,12 +573,14 @@ struct AIBrowserView: View {
     }
 
     private func openFromAddressBar() {
-        var text = urlText.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return }
-        if !text.contains("://") { text = "https://" + text }
-        guard let url = URL(string: text) else { return }
-        urlText = url.absoluteString
-        browserTabs.open(url)
+        switch AIBrowserURL.validate(urlText) {
+        case .success(let url):
+            addressError = nil
+            urlText = url.absoluteString
+            browserTabs.open(url)
+        case .failure(let error):
+            addressError = error.message
+        }
     }
 }
 
@@ -557,19 +596,46 @@ struct AIWebView: UIViewRepresentable {
 
 /// AI browser_open 工具：用 WKWebView 真加载页面并运行 JavaScript，
 /// 取渲染后的正文文本（innerText）交回助手；失败时回退抓 HTML 剥文本。
-enum AIBrowserTool {
-    static func fetchText(urlString: String) async -> String {
-        var text = urlString.trimmingCharacters(in: .whitespaces)
+/// 地址栏 / browser_open 共用的 URL 校验：只许 http/https 且带主机名。
+enum AIBrowserURL {
+    struct Failure: Error, Equatable { var message: String }
+    static func validate(_ raw: String) -> Result<URL, Failure> {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .failure(Failure(message: "先输入网址。")) }
         if !text.contains("://") { text = "https://" + text }
         guard let url = URL(string: text),
-              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-            return "URL 不合法：\(urlString)"
+              let scheme = url.scheme?.lowercased() else {
+            return .failure(Failure(message: "网址不合法：\(raw)"))
+        }
+        guard ["http", "https"].contains(scheme) else {
+            return .failure(Failure(message: "只支持 http/https 网址，不打开 \(scheme):// 这类链接。"))
+        }
+        guard let host = url.host, !host.isEmpty else {
+            return .failure(Failure(message: "网址缺少主机名：\(raw)"))
+        }
+        return .success(url)
+    }
+
+    /// 回传文本截断并标注（先由调用方脱敏，这里只截断标注）。
+    static func truncated(_ text: String, limit: Int = 8000) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit))
+            + "\n[已截断：页面文本共 \(text.count) 字，只回传前 \(limit) 字]"
+    }
+}
+
+enum AIBrowserTool {
+    static func fetchText(urlString: String) async -> String {
+        let url: URL
+        switch AIBrowserURL.validate(urlString) {
+        case .success(let valid): url = valid
+        case .failure(let error): return "URL 不合法：\(error.message)"
         }
         // AI 打开的页面进浏览器标签列表，用户可在浏览器页查看
         await MainActor.run { AIBrowserTabs.shared.open(url) }
         if let rendered = await AIBrowserRenderer.shared.renderText(url: url),
            !rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "[\(url.absoluteString)]\n" + String(rendered.prefix(8000))
+            return "[\(url.absoluteString)]\n" + AIBrowserURL.truncated(rendered)
         }
         do {
             var req = URLRequest(url: url)
@@ -580,7 +646,7 @@ enum AIBrowserTool {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let html = String(decoding: data.prefix(400_000), as: UTF8.self)
             let plain = stripHTML(html)
-            return "[\(url.absoluteString) HTTP \(status)]\n" + String(plain.prefix(8000))
+            return "[\(url.absoluteString) HTTP \(status)]\n" + AIBrowserURL.truncated(plain)
         } catch {
             return "打开网页失败：\(error.localizedDescription)"
         }
@@ -722,13 +788,27 @@ enum AIAttachmentLoader {
            let att = imageAttachment(image, name: name) {
             return att
         }
-        if let text = String(data: data.prefix(200_000), encoding: .utf8),
-           !text.contains("\0") {
+        if let text = decodeText(data), !text.contains("\0") {
+            var content = String(text.prefix(60_000))
+            if text.count > 60_000 || data.count > 200_000 {
+                content += "\n[附件已截断：文件 \(data.count) 字节 / 文本 \(text.count) 字，只注入前 60000 字]"
+            }
             return AIAttachment(kind: .file, name: name, mimeType: "text/plain",
-                                textContent: String(text.prefix(60_000)))
+                                textContent: content)
         }
         return AIAttachment(kind: .file, name: name,
                             note: "已复制到 AI 工作目录（二进制文件，\(data.count) 字节），内容未注入对话。")
+    }
+
+    /// 文本解码依次试 UTF-8、UTF-16、GB18030（兼容 GBK 中文文件），都不行算二进制。
+    static func decodeText(_ data: Data) -> String? {
+        let slice = data.prefix(200_000)
+        if let text = String(data: slice, encoding: .utf8) { return text }
+        if let text = String(data: slice, encoding: .utf16) { return text }
+        let gb18030 = String.Encoding(rawValue:
+            CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        return String(data: slice, encoding: gb18030)
     }
 
     static func copyToWorkspace(url: URL, name: String) {

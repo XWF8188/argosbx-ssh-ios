@@ -17,6 +17,8 @@ final class AIChatEngine: ObservableObject {
     @Published var canRetry = false
     /// /compact 压缩中（调模型生成摘要；失败保留原文）
     @Published var isCompacting = false
+    /// 上一轮服务商没返回 usage（用量统计没计入，要明示不能装作 0）
+    @Published var lastUsageMissing = false
 
     struct PendingCommand: Identifiable {
         let id = UUID()
@@ -117,7 +119,8 @@ final class AIChatEngine: ObservableObject {
                 for try await event in client.streamChat(
                     system: AICompactLogic.summaryInstruction,
                     history: [AIMessage(role: .user,
-                                        content: AICompactLogic.transcript(messages: original))],
+                                        content: AICompactLogic.transcript(messages: original,
+                                                           knownSecrets: knownSecrets(ai: ai, server: nil)))],
                     toolsEnabled: false) {
                     switch event {
                     case .textDelta(let delta): summary += delta
@@ -141,8 +144,21 @@ final class AIChatEngine: ObservableObject {
         }
     }
 
+    /// 本机已知真实凭据（脱敏器精确打码用）：各服务商 API Key、SOCKS5 密码、目标服务器 SSH 密码。
+    /// 只在本机内存里传给脱敏器，绝不进系统提示词/模型上下文。
+    private func knownSecrets(ai: AIStore, server: ServerProfile?) -> [String] {
+        var secrets = ai.providers.map { ai.apiKey(for: $0) }
+        secrets.append(ai.socks5Password)
+        if let server, let password = KeychainStore.password(for: server.id) {
+            secrets.append(password)
+        }
+        return secrets.filter { !$0.isEmpty }
+    }
+
     private func retryInternal() {
         guard !isStreaming, let context = lastContext, let ai = context.ai else { return }
+        // 重试是新的一轮确认：普通命令重新确认，不沿用上一轮的「已确认」
+        confirmedThisTurn = false
         canRetry = false
         errorMessage = nil
         runTurn(ai: ai, server: context.server, extraSystem: context.extraSystem)
@@ -177,6 +193,7 @@ final class AIChatEngine: ObservableObject {
         pendingAutoRetry = false
         executedToolCountThisTurn = 0
         confirmedThisTurn = false
+        lastUsageMissing = false
         runTurn(ai: ai, server: server, extraSystem: extraSystem)
     }
 
@@ -224,17 +241,34 @@ final class AIChatEngine: ObservableObject {
                 conversation.messages.append(AIMessage(role: .assistant, content: ""))
                 do {
                     let toolsEnabled = AIPlanGuard.toolsEnabled(planMode: planMode, hasServer: server != nil)
-                    let historyForModel = conversation.messages.dropLast().map { message -> AIMessage in
-                        guard message.role == .tool else { return message }
-                        var copy = message
-                        copy.content = AISecretRedactor.redacted(message.content)
-                        return copy
-                    }
+                    let secrets = knownSecrets(ai: ai, server: server)
+                    // 本地命令消息不进模型历史；其余全角色（含用户消息与附件文本）
+                    // 发出前脱敏，已知凭据精确打码
+                    let historyForModel = conversation.messages.dropLast()
+                        .filter { !$0.isLocalOnly }
+                        .map { message -> AIMessage in
+                            var copy = message
+                            copy.content = AISecretRedactor.redacted(message.content,
+                                                                     knownSecrets: secrets)
+                            copy.attachments = message.attachments.map { att in
+                                var a = att
+                                if let text = a.textContent {
+                                    a.textContent = AISecretRedactor.redacted(text, knownSecrets: secrets)
+                                }
+                                if let note = a.note {
+                                    a.note = AISecretRedactor.redacted(note, knownSecrets: secrets)
+                                }
+                                return a
+                            }
+                            return copy
+                        }
+                    var sawUsageThisRound = false
                     for try await event in client.streamChat(system: system,
                                                              history: historyForModel,
                                                              toolsEnabled: toolsEnabled,
                                                              browserEnabled: ai.settings.browserSkillEnabled && !planMode,
-                                                             memoryEnabled: conversation.memoryEnabled && !planMode) {
+                                                             memoryEnabled: conversation.memoryEnabled && !planMode,
+                                                             skillCreatorEnabled: !planMode && ai.enabledSkills.contains { $0.name == AISkill.skillCreator.name }) {
                         switch event {
                         case .textDelta(let delta):
                             assistantText += delta
@@ -245,6 +279,7 @@ final class AIChatEngine: ObservableObject {
                         case .toolCalls(let calls):
                             toolCalls = calls
                         case .usage(let usage):
+                            sawUsageThisRound = true
                             conversation.usage.add(usage)
                             conversation.contextTokens = usage.inputTokens
                         case .finished:
@@ -295,6 +330,7 @@ final class AIChatEngine: ObservableObject {
                     }
                     return
                 }
+                if !sawUsageThisRound { lastUsageMissing = true }
                 if assistantText.isEmpty, reasoningText.isEmpty, toolCalls.isEmpty {
                     conversation.messages.remove(at: assistantIndex)
                 }
@@ -302,16 +338,21 @@ final class AIChatEngine: ObservableObject {
 
                 guard !toolCalls.isEmpty, !planMode,
                       server != nil || ai.settings.browserSkillEnabled
-                        || conversation.memoryEnabled else { return }
+                        || conversation.memoryEnabled
+                        || ai.enabledSkills.contains(where: { $0.name == AISkill.skillCreator.name })
+                else { return }
                 for call in toolCalls {
                     let started = Date()
                     let result = await runTool(call, ai: ai, server: server)
                     executedToolCountThisTurn += 1
                     let command = call.name == "browser_open" ? call.url
-                        : (call.name == "save_memory" ? call.argument("content") : call.command)
+                        : (call.name == "save_memory" ? call.argument("content")
+                           : (call.name == "create_skill"
+                              ? "\(call.argument("name"))：\(call.argument("description"))"
+                              : call.command))
                     conversation.messages.append(AIMessage(
                         role: .tool, content: result, toolName: call.name,
-                        toolCommand: command.isEmpty ? nil : AISecretRedactor.redacted(command),
+                        toolCommand: command.isEmpty ? nil : AISecretRedactor.redacted(command, knownSecrets: knownSecrets(ai: ai, server: server)),
                         toolDurationSeconds: Date().timeIntervalSince(started),
                         toolSucceeded: !AIToolCardLogic.isFailureResult(result)))
                     ai.upsertConversation(conversation)
@@ -343,19 +384,41 @@ final class AIChatEngine: ObservableObject {
     /// 工具结果回喂模型前统一脱敏；存进历史/UI 展示的也是脱敏版。
     private func runTool(_ call: AIToolCall, ai: AIStore, server: ServerProfile?) async -> String {
         let raw = await runToolRaw(call, ai: ai, server: server)
-        let result = AISecretRedactor.redact(raw)
-        guard result.count > 0 else { return result.text }
-        return result.text + "\n[已脱敏 \(result.count) 处凭据，原文未发送给模型]"
+        let secrets = knownSecrets(ai: ai, server: server)
+        let result = AISecretRedactor.redact(raw, knownSecrets: secrets)
+        // 先脱敏后截断并标注，免得凭据被切一半漏残片、也免得模型以为输出就这么多
+        var text = AISecretRedactor.redactedTruncated(result.text, limit: 12_000)
+        if result.count > 0 {
+            text += "\n[已脱敏 \(result.count) 处凭据，原文未发送给模型]"
+        }
+        return text
     }
 
     private func runToolRaw(_ call: AIToolCall, ai: AIStore, server: ServerProfile?) async -> String {
         // Plan 模式硬边界：即使模型硬发工具调用也直接拒绝，绝不执行
         guard !planMode else { return AIPlanGuard.blockedMessage }
+        // 未知工具名直接拒绝（模型编的工具不许落到服务器命令分支）
+        let knownTools: Set<String> = ["inspect_server", "execute_script",
+                                       "browser_open", "save_memory", "create_skill"]
+        guard knownTools.contains(call.name) else {
+            return "未知工具「\(call.name)」，已拒绝。可用工具：inspect_server / execute_script / browser_open / save_memory / create_skill（按启用情况）。"
+        }
+        if call.name == "create_skill" {
+            guard ai.enabledSkills.contains(where: { $0.name == AISkill.skillCreator.name }) else {
+                return "skill-creator 技能未启用，没有创建技能。到「技能」页启用后再试。"
+            }
+            return ai.createSkillFromTool(
+                name: call.argument("name"),
+                description: call.argument("description"),
+                instructions: call.argument("instructions"),
+                knownSecrets: knownSecrets(ai: ai, server: server))
+        }
         if call.name == "save_memory" {
             guard conversation.memoryEnabled else {
                 return "本对话记忆已关闭，没有写入。用 /memory 开启后再记。"
             }
-            return ai.addMemory(call.argument("content"))
+            return ai.addMemory(call.argument("content"),
+                                knownSecrets: knownSecrets(ai: ai, server: server))
                 ? "已写入记忆库。"
                 : "内容为空，没有写入记忆。"
         }
@@ -399,9 +462,15 @@ final class AIChatEngine: ObservableObject {
                     case .failed(let message): output += "\n[失败] \(message)"
                     case .notice, .finished: break
                     }
-                    if output.count > 12000 { break }
+                    if output.count > 200_000 { break }
                 }
-                return output.isEmpty ? "（无输出）" : String(output.prefix(12000))
+                if output.isEmpty { return "（无输出）" }
+                // 这里只防内存爆；给模型的 12000 字截断在 runTool 脱敏后做并标注
+                if output.count > 200_000 {
+                    return String(output.prefix(200_000))
+                        + "\n[输出过长，已在 200000 字处停止收集]"
+                }
+                return output
             }
             group.addTask {
                 try? await Task.sleep(nanoseconds: UInt64(max(timeout, 1)) * 1_000_000_000)
@@ -450,6 +519,30 @@ final class AIChatSessionManager: ObservableObject {
         currentID = conversation.id
         observeCurrent()
         return conversation
+    }
+
+    /// Open Chats 徽标：生成中 / 待确认（引擎还在内存里才有，关掉的没有）
+    func badge(for conversationID: UUID) -> String? {
+        guard let engine = engines[conversationID] else { return nil }
+        if engine.pendingCommand != nil { return "待确认" }
+        if engine.isStreaming || engine.isCompacting { return "生成中" }
+        return nil
+    }
+
+    /// 关闭/删除会话时处理引擎：停流、拒掉待确认、移出内存；
+    /// 关的是当前会话则切到另一个打开的（没有就新建空会话，不入库）。
+    func closeEngine(_ conversationID: UUID, fallback: AIConversation?) {
+        if let engine = engines[conversationID] {
+            engine.stop()
+            engines[conversationID] = nil
+        }
+        if currentID == conversationID {
+            if let fallback, fallback.id != conversationID {
+                switchTo(fallback)
+            } else {
+                _ = newChat()
+            }
+        }
     }
 
     private func observeCurrent() {
@@ -640,11 +733,15 @@ struct AIChatView: View {
                     if ai.providers.isEmpty {
                         Text("还没有服务商")
                     }
+                    if engine.isStreaming {
+                        Text("生成中：模型/服务器切换下一条消息生效")
+                    }
                     Divider()
                     Button { showServerPicker = true } label: {
                         Label(selectedServer.map { "目标服务器：\($0.displayName)" } ?? "目标服务器：未选择",
                               systemImage: "server.rack")
                     }
+                    .disabled(engine.isStreaming)
                     Button { showModelSettings = true } label: {
                         Label("模型设置", systemImage: "cpu")
                     }
@@ -674,9 +771,15 @@ struct AIChatView: View {
                     }
                     Divider()
                     Section("Token 用量") {
-                        Text("总计：\(TokenUsage.format(engine.conversation.usage.totalTokens))")
-                        Text("输入：\(TokenUsage.format(engine.conversation.usage.inputTokens))")
-                        Text("缓存输入：\(TokenUsage.format(engine.conversation.usage.cachedInputTokens))")
+                        Text("总计：\(TokenUsage.exact(engine.conversation.usage.totalTokens))")
+                        Text("输入：\(TokenUsage.exact(engine.conversation.usage.inputTokens))")
+                        Text("缓存读取：\(TokenUsage.exact(engine.conversation.usage.cachedInputTokens))")
+                        Text("缓存写入：\(TokenUsage.exact(engine.conversation.usage.cacheCreationTokens))")
+                        Text("输出：\(TokenUsage.exact(engine.conversation.usage.outputTokens))")
+                        Text("请求数：\(engine.conversation.usage.requestCount) · 当前上下文：\(TokenUsage.exact(engine.conversation.contextTokens))")
+                        if engine.lastUsageMissing {
+                            Text("上一轮服务商未返回 usage，未计入统计")
+                        }
                     }
                     Button { showUsage = true } label: { Label("用量详情", systemImage: "chart.bar") }
                 } label: {
@@ -685,17 +788,28 @@ struct AIChatView: View {
             }
         }
         .sheet(isPresented: $showHistory) {
-            AIHistoryView { conversation in
+            AIHistoryView(onPick: { conversation in
                 sessions.switchTo(conversation)
                 ai.markOpen(conversation.id)
                 selectedServerID = conversation.serverID
-            }
+            }, onDelete: { conversation in
+                let fallback = ai.openConversations.first { $0.id != conversation.id }
+                sessions.closeEngine(conversation.id, fallback: fallback)
+                if sessions.current.conversation.messages.isEmpty {
+                    selectedServerID = sessions.current.conversation.serverID ?? selectedServerID
+                }
+            })
         }
         .sheet(isPresented: $showOpenChats) {
             AIOpenChatsView(currentID: sessions.currentID, onPick: { conversation in
                 sessions.switchTo(conversation)
                 selectedServerID = conversation.serverID
-            }, onNew: { newChat() })
+            }, onNew: { newChat() },
+               badge: { sessions.badge(for: $0) },
+               onClose: { conversation in
+                let fallback = ai.openConversations.first { $0.id != conversation.id }
+                sessions.closeEngine(conversation.id, fallback: fallback)
+            })
         }
         .sheet(isPresented: $showSentMessages) {
             AISentMessagesView { input = $0 }
@@ -796,8 +910,8 @@ struct AIChatView: View {
                     .glassEffect(.regular, in: .circle)
                 Text("需要我帮你处理什么？").font(.title3.bold())
                 Text(selectedServer == nil
-                     ? "在下方选择服务器后我可以直接巡检和执行命令，或直接提问纯聊天。"
-                     : "已选目标服务器：\(selectedServer?.displayName ?? "")，可以直接让我巡检或执行。")
+                     ? "在下方选择服务器后我可以直接巡检和执行命令，或直接提问纯聊天。快捷卡需要先选服务器。"
+                     : "已选这台为目标服务器：\(selectedServer?.displayName ?? "")（新聊天会继承这台，可在下方切换），可以直接让我巡检或执行。")
                     .font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 if selectedServer == nil {
@@ -829,7 +943,13 @@ struct AIChatView: View {
                                      in: .rect(cornerRadius: GlassTheme.cardRadius))
                     }
                     .buttonStyle(.plain)
+                    .disabled(selectedServer == nil)
+                    .opacity(selectedServer == nil ? 0.45 : 1)
                 }
+            }
+            if selectedServer == nil {
+                Text("快捷提问会执行服务器巡检，先选服务器后可用。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -842,7 +962,8 @@ struct AIChatView: View {
                 Spacer(minLength: 40)
                 VStack(alignment: .trailing, spacing: 6) {
                     ForEach(message.attachments) { att in
-                        Label(att.name, systemImage: att.kind == .image
+                        Label(att.kind == .video ? "\(att.name)（不发送内容）" : att.name,
+                              systemImage: att.kind == .image
                               ? "photo" : (att.kind == .video ? "film" : "doc"))
                             .font(.caption)
                             .padding(.horizontal, 10).padding(.vertical, 5)
@@ -897,7 +1018,8 @@ struct AIChatView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: att.kind == .image
                                       ? "photo" : (att.kind == .video ? "film" : "doc"))
-                                Text(att.name).lineLimit(1)
+                                Text(att.kind == .video ? "\(att.name)（不发送内容）" : att.name)
+                                    .lineLimit(1)
                                 Button {
                                     attachments.removeAll { $0.id == att.id }
                                 } label: { Image(systemName: "xmark.circle.fill") }
@@ -929,13 +1051,13 @@ struct AIChatView: View {
             HStack(spacing: 8) {
                 Menu {
                     Button { showFileImporter = true } label: {
-                        Label("文件（复制到 AI 工作目录）", systemImage: "doc")
+                        Label("文件（文本内容随消息发送）", systemImage: "doc")
                     }
                     Button { showPhotoPicker = true } label: {
                         Label("照片", systemImage: "photo")
                     }
                     Button { showVideoPicker = true } label: {
-                        Label("视频", systemImage: "film")
+                        Label("视频（不发送内容，仅占位）", systemImage: "film")
                     }
                     Button {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -976,6 +1098,7 @@ struct AIChatView: View {
                         .lineLimit(1)
                 }
                 .buttonStyle(.glass)
+                .disabled(engine.isStreaming)
                 Spacer()
                 Button { showUsage = true } label: {
                     Label(TokenUsage.format(engine.conversation.usage.totalTokens),
@@ -992,9 +1115,9 @@ struct AIChatView: View {
     }
 
     private func newChat() {
-        let conversation = sessions.newChat()
-        ai.markOpen(conversation.id)
-        ai.upsertConversation(conversation)
+        // 空会话不入库、不进 Open Chats；发第一条消息时才存。
+        // 目标服务器继承当前选择（空状态页有明示，可在下方切换）。
+        _ = sessions.newChat()
         attachments = []
         input = ""
     }
@@ -1024,7 +1147,9 @@ struct AIChatView: View {
             engine.conversation.messages = []
             engine.conversation.usage = TokenUsage()
             engine.conversation.contextTokens = 0
+            engine.lastUsageMissing = false
             ai.upsertConversation(engine.conversation)
+            appendLocal("已清空本次对话全部消息，用量已清零。")
         case .compact:
             engine.compact(ai: ai)
         case .memory(let value):
@@ -1046,7 +1171,11 @@ struct AIChatView: View {
             appendLocal(engine.planMode ? "计划模式已开：只出计划，不执行命令。" : "计划模式已关。")
         case .usage:
             let u = engine.conversation.usage
-            appendLocal("Token 用量：总计 \(TokenUsage.format(u.totalTokens)) · 输入 \(TokenUsage.format(u.inputTokens)) · 缓存输入 \(TokenUsage.format(u.cachedInputTokens)) · 输出 \(TokenUsage.format(u.outputTokens))")
+            var line = "Token 用量：总计 \(TokenUsage.exact(u.totalTokens)) · 输入 \(TokenUsage.exact(u.inputTokens)) · 缓存读取 \(TokenUsage.exact(u.cachedInputTokens)) · 缓存写入 \(TokenUsage.exact(u.cacheCreationTokens)) · 输出 \(TokenUsage.exact(u.outputTokens)) · 请求 \(u.requestCount) 次 · 当前上下文 \(TokenUsage.exact(engine.conversation.contextTokens))"
+            if engine.lastUsageMissing || u.requestCount == 0 {
+                line += "\n（服务商未返回 usage 的轮次未计入统计）"
+            }
+            appendLocal(line)
         case .model:
             showModelSettings = true
         case .server:
@@ -1058,16 +1187,24 @@ struct AIChatView: View {
                 appendLocal("没有名为「\(name)」的技能，/skills 查看。")
                 return
             }
+            guard skill.isEnabled else {
+                appendLocal("技能「\(skill.name)」已禁用，不能调用。到「技能」页启用后再用。")
+                return
+            }
             let question = rest.isEmpty ? "请按技能「\(skill.name)」处理。" : rest
             engine.send(text: question, ai: ai, server: selectedServer,
                         extraSystem: "本次必须使用技能「\(skill.name)」：\(skill.instructions)")
         case .unknown(let cmd):
             appendLocal("未知命令 /\(cmd)。\n\(AISlashCommand.helpText)")
+        case .invalid(let message):
+            appendLocal(message)
         }
     }
 
+    /// 本地命令提示：只展示、不进模型历史（isLocalOnly）。
     private func appendLocal(_ text: String) {
-        engine.conversation.messages.append(AIMessage(role: .assistant, content: text))
+        engine.conversation.messages.append(
+            AIMessage(role: .assistant, content: text, isLocalOnly: true))
         ai.upsertConversation(engine.conversation)
     }
 }
@@ -1079,6 +1216,7 @@ struct AIHistoryView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     var onPick: (AIConversation) -> Void
+    var onDelete: (AIConversation) -> Void = { _ in }
 
     private var filtered: [AIConversation] {
         search.isEmpty ? ai.conversations
@@ -1148,6 +1286,7 @@ struct AIHistoryView: View {
                 Spacer()
                 Button(role: .destructive) {
                     ai.deleteConversation(conversation)
+                    onDelete(conversation)
                 } label: { Image(systemName: "trash") }
                 .buttonStyle(.glass)
             }

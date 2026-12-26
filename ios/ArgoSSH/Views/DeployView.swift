@@ -176,7 +176,7 @@ struct DeployView: View {
                 NavigationLink {
                     AIChatView(preselectedServer: server)
                 } label: {
-                    Label("问 AI（带这台服务器上下文）", systemImage: "sparkles")
+                    Label("问 AI（已选这台为目标服务器）", systemImage: "sparkles")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)

@@ -80,7 +80,7 @@ struct AIModelSettingsView: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     ForEach(AIProviderKind.allCases) { kind in
-                        Button(kind.title) {
+                        Button(kind.isOAuth ? "\(kind.title)（暂未接入）" : kind.title) {
                             if kind.isOAuth {
                                 showOAuthNote = true
                             } else {
@@ -170,8 +170,11 @@ struct AIProviderEditView: View {
                         VStack(spacing: 8) {
                             ForEach(provider.models, id: \.self) { model in
                                 HStack {
-                                    Image(systemName: "cpu").foregroundStyle(GlassTheme.accent)
+                                    Image(systemName: provider.selectedModel == model
+                                          ? "checkmark.circle.fill" : "cpu")
+                                        .foregroundStyle(GlassTheme.accent)
                                     Text(model).lineLimit(1)
+                                        .onTapGesture { provider.selectedModel = model }
                                     Spacer()
                                     if provider.selectedModel == model {
                                         Text("使用中").font(.caption).foregroundStyle(GlassTheme.accent)
@@ -264,12 +267,17 @@ struct AIProviderEditView: View {
     private func syncModels() async {
         busy = true; defer { busy = false }
         do {
-            let models = try await client().fetchModels()
-            provider.models = models
-            if !models.contains(provider.selectedModel) {
-                provider.selectedModel = models.first ?? ""
+            let fetched = try await client().fetchModels()
+            let before = AIModelList.dedup(provider.models)
+            let merged = AIModelList.merged(existing: provider.models, fetched: fetched)
+            provider.models = merged
+            if !merged.contains(provider.selectedModel) {
+                provider.selectedModel = merged.first ?? ""
             }
-            status = "已同步 \(models.count) 个模型。"
+            let manualKept = before.filter { !fetched.contains($0) }.count
+            status = "已拉取 \(fetched.count) 个模型（去重后列表共 \(merged.count) 个"
+                + (manualKept > 0 ? "，保留手动添加的 \(manualKept) 个" : "")
+                + "），点「保存」后生效。"
         } catch {
             status = "同步失败：\(error.localizedDescription)"
         }
@@ -285,7 +293,18 @@ struct AIProviderEditView: View {
     }
 
     private func save() {
-        ai.upsertProvider(provider)
+        provider.name = provider.name.trimmingCharacters(in: .whitespaces)
+        provider.baseURL = provider.baseURL.trimmingCharacters(in: .whitespaces)
+        provider.models = AIModelList.dedup(provider.models)
+        if let error = AIProviderValidation.error(
+            name: provider.name, baseURL: provider.baseURL,
+            models: provider.models, selectedModel: provider.selectedModel,
+            kind: provider.kind) {
+            status = error
+            return
+        }
+        // 新增服务商保存后自动激活为使用中
+        ai.upsertProvider(provider, activate: isNew)
         ai.setAPIKey(apiKey, for: provider)
         dismiss()
     }
@@ -311,7 +330,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("温度",
-                        "控制回答的随机程度：数值越低越稳重、每次回答越一致；越高越发散、更有创意。关闭后不发送这个参数，用服务商默认值。") {
+                        "控制回答的随机程度：数值越低越稳重、每次回答越一致；越高越发散、更有创意。关闭后不发送这个参数，用服务商默认值。注意 Anthropic 协议开启深度思考时温度不发送（接口要求固定为 1），这里的温度那时不起作用。") {
                     GlassCard {
                         VStack(spacing: 12) {
                             Toggle("启用温度", isOn: $ai.settings.temperatureEnabled)
@@ -328,7 +347,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("最大输出",
-                        "限制助手一次回复最多写多长（按 Token 算，约等于字数）。无限制就是不设上限，由模型自己决定（Anthropic 接口必填上限，按 16384 发送）；设小了长回答会被截断。") {
+                        "限制助手一次回复最多写多长（按 Token 算，约等于字数）。无限制就是不设上限，由模型自己决定（Anthropic 接口必填上限，按 16384 发送；开启深度思考时上限会自动抬升到思考预算+4096，避免思考把输出挤没）；设小了长回答会被截断。") {
                     GlassCard {
                         Picker("最大输出", selection: $ai.settings.maxOutputTokens) {
                             Text("无限制").tag(0)
@@ -340,7 +359,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("推理强度",
-                        "让支持深度思考的模型想多久再回答：越高想得越久、通常越准，但更慢、更耗 Token。不支持思考的模型会忽略这一项。") {
+                        "让支持深度思考的模型想多久再回答：越高想得越久、通常越准，但更慢、更耗 Token。不支持思考的模型可能直接报错（不是所有服务商都会忽略），报错时把这里关掉再试。") {
                     GlassCard {
                         Picker("推理强度", selection: $ai.settings.reasoningEffort) {
                             ForEach(AIReasoningEffort.allCases) { e in
@@ -362,7 +381,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("服务器技能",
-                        "允许助手在聊天所选的服务器上使用服务器命令工具。命令确认三档：每次确认是每条普通命令都弹窗；每轮对话确认一次是本轮第一条确认后后续自动执行、发新消息重新确认；仅破坏性确认是普通命令直接执行。只读巡检不确认；破坏性命令（删文件、停服务、改防火墙等）永远标红二次确认；危险命令（删根目录、格式化、关机等）始终拦截。") {
+                        "允许助手在聊天所选的服务器上使用服务器命令工具。命令确认三档：每次确认是每条普通命令都弹窗；每轮对话确认一次是本轮第一条确认后后续自动执行、发新消息重新确认；仅破坏性确认是普通命令直接执行。只读巡检不确认；破坏性命令（删文件、停服务、改防火墙等）永远标红二次确认；危险命令（删根目录、格式化、关机等）始终拦截。切后台保活只有约 30 秒量级（以系统为准），超时流式可能中断，回前台可重试且不会重跑已执行的命令。") {
                     GlassCard {
                         VStack(spacing: 12) {
                             Picker("确认服务器命令", selection: $ai.settings.confirmMode) {
@@ -392,7 +411,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("浏览器技能",
-                        "允许助手在内置浏览器中打开网页、查看标签页并运行 JavaScript，网页内容会脱敏后交回助手。默认关闭。") {
+                        "允许助手打开网页并读取渲染后文本：内置浏览器加载页面、运行 JavaScript 后取正文，脱敏后交回助手。不能点击、填表或截图。默认关闭。") {
                     GlassCard {
                         Toggle("启用浏览器技能", isOn: $ai.settings.browserSkillEnabled)
                             .tint(GlassTheme.accent)
@@ -450,7 +469,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("网络",
-                        "适用于聊天和模型列表请求。内置浏览器不走这个代理。代理密码只存 Keychain，不进聊天记录。") {
+                        "适用于聊天和模型列表请求。内置浏览器不走这个代理。代理密码只存 Keychain，不进聊天记录。开启后主机为空或端口不合法（1–65535）会直接报错阻止请求，不会悄悄改走直连。") {
                     GlassCard {
                         VStack(spacing: 10) {
                             Toggle("使用 SOCKS5 代理", isOn: Binding(
@@ -481,6 +500,17 @@ struct AIChatSettingsView: View {
                                     .autocorrectionDisabled()
                                     .glassField()
                                 SecureField("密码（可空）", text: $socks5Password).glassField()
+                                if ai.settings.socks5Host.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    Label("代理主机为空：请求会被阻止，不会改走直连。填主机或关掉 SOCKS5。",
+                                          systemImage: "exclamationmark.triangle")
+                                        .font(.footnote).foregroundStyle(.red)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if !(1...65535).contains(ai.settings.socks5Port) {
+                                    Label("端口要在 1–65535 之间，否则请求会被阻止。",
+                                          systemImage: "exclamationmark.triangle")
+                                        .font(.footnote).foregroundStyle(.red)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
                     }
@@ -537,7 +567,7 @@ struct AISkillsView: View {
         ScrollView {
             VStack(spacing: GlassTheme.cardSpacing) {
                 GlassCard {
-                    Label("已启用的技能会自动提供给助手。在聊天中输入 / 可直接使用任意技能。",
+                    Label("已启用的技能会自动提供给助手，聊天里 /skill 名称 也可调用；已禁用的技能不能调用。skill-creator 启用时助手能用 create_skill 直接创建/更新技能落库。",
                           systemImage: "sparkles")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -601,6 +631,12 @@ struct AISkillEditView: View {
     @State var skill: AISkill
     let isNew: Bool
 
+    private var validationError: String? {
+        AISkill.validationError(name: skill.name, description: skill.description,
+                                instructions: skill.instructions,
+                                existing: ai.skills, excludingID: skill.id)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -615,10 +651,9 @@ struct AISkillEditView: View {
                             Toggle("启用", isOn: $skill.isEnabled).tint(GlassTheme.accent)
                         }
                     }
-                    if !skill.name.isEmpty, !AISkill.isValidName(skill.name) {
+                    if let error = validationError {
                         GlassCard {
-                            Label("名称只能用小写字母、数字和连字符，如 deploy-check。",
-                                  systemImage: "exclamationmark.triangle")
+                            Label(error, systemImage: "exclamationmark.triangle")
                                 .font(.footnote).foregroundStyle(.red)
                         }
                     }
@@ -650,10 +685,9 @@ struct AISkillEditView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        ai.upsertSkill(skill)
-                        dismiss()
+                        if ai.upsertSkill(skill) == nil { dismiss() }
                     }
-                    .disabled(!AISkill.isValidName(skill.name))
+                    .disabled(validationError != nil)
                 }
             }
         }
