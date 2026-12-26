@@ -52,6 +52,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: "ArgoSSH $(MARKETING_VERSION)"
         INFOPLIST_KEY_CFBundleDevelopmentRegion: zh-Hans
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "拍照作为 AI 聊天附件发送"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "选择照片或视频作为 AI 聊天附件"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"

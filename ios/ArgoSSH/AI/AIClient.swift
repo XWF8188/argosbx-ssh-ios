@@ -5,10 +5,12 @@ struct AIToolCall: Equatable {
     var id: String
     var name: String
     var argumentsJSON: String
-    var command: String {
+    var command: String { argument("command") }
+    var url: String { argument("url") }
+    func argument(_ key: String) -> String {
         guard let data = argumentsJSON.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
-        return obj["command"] as? String ?? ""
+        return obj[key] as? String ?? ""
     }
 }
 
@@ -54,9 +56,9 @@ struct AIClient {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let ua = settings.customUserAgent.trimmingCharacters(in: .whitespaces)
+        let ua = settings.userAgentMode == "自定义" ? settings.customUserAgent.trimmingCharacters(in: .whitespaces) : ""
         req.setValue(ua.isEmpty ? "ArgoSSH/1.1.29 (iOS)" : ua, forHTTPHeaderField: "User-Agent")
-        if provider.kind.isAnthropicProtocol {
+        if provider.protocolKind == .anthropicMessages {
             req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         } else if !apiKey.isEmpty {
@@ -68,6 +70,9 @@ struct AIClient {
     // MARK: - 模型列表同步 / 测试连接
 
     func fetchModels() async throws -> [String] {
+        if provider.kind.isOAuth {
+            throw AIClientError(message: "OpenAI (OAuth) 暂未接入：需要 ChatGPT 账号 OAuth 授权流程，目前不可用，请改用 API Key 服务商。")
+        }
         guard let url = provider.endpoint("models") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
         }
@@ -96,12 +101,12 @@ struct AIClient {
     // MARK: - 流式聊天
 
     /// history 为完整消息（含 tool 结果）；toolsEnabled 时带上服务器工具定义。
-    func streamChat(system: String, history: [AIMessage], toolsEnabled: Bool)
+    func streamChat(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool = false)
         -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    if provider.kind.isAnthropicProtocol {
+                    if provider.protocolKind == .anthropicMessages {
                         try await streamAnthropic(system: system, history: history,
                                                   toolsEnabled: toolsEnabled, into: continuation)
                     } else {
@@ -135,6 +140,20 @@ struct AIClient {
         ]],
     ]
 
+    private static let browserToolOpenAI: [String: Any] = ["type": "function", "function": [
+        "name": "browser_open",
+        "description": "打开一个网页 URL 并返回页面文本摘要（内置浏览器）。",
+        "parameters": ["type": "object",
+                       "properties": ["url": ["type": "string", "description": "要打开的完整 URL"]],
+                       "required": ["url"]],
+    ]]
+    private static let browserToolAnthropic: [String: Any] = [
+        "name": "browser_open",
+        "description": "打开一个网页 URL 并返回页面文本摘要（内置浏览器）。",
+        "input_schema": ["type": "object",
+                         "properties": ["url": ["type": "string"]],
+                         "required": ["url"]]]
+
     private static let toolDefinitionsAnthropic: [[String: Any]] = [
         ["name": "inspect_server",
          "description": "在目标服务器上执行只读巡检命令，不改变系统状态。",
@@ -148,7 +167,31 @@ struct AIClient {
                           "required": ["command"]]],
     ]
 
-    private func streamOpenAI(system: String, history: [AIMessage], toolsEnabled: Bool,
+    /// 用户消息文本（含文件附件文本注入）。
+    private func userText(_ m: AIMessage) -> String {
+        var text = m.content
+        for att in m.attachments {
+            if let fileText = att.textContent {
+                text += "\n\n[附件文件 \(att.name)]\n\(fileText)"
+            } else if let note = att.note {
+                text += "\n\n[附件 \(att.name)：\(note)]"
+            }
+        }
+        return text
+    }
+
+    private func openAIContent(_ m: AIMessage) -> Any {
+        let images = m.attachments.filter { $0.kind == .image && $0.base64 != nil }
+        guard !images.isEmpty else { return userText(m) }
+        var parts: [[String: Any]] = [["type": "text", "text": userText(m)]]
+        for img in images {
+            parts.append(["type": "image_url",
+                          "image_url": ["url": "data:\(img.mimeType);base64,\(img.base64 ?? "")"]])
+        }
+        return parts
+    }
+
+    private func streamOpenAI(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool,
                               into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("chat/completions") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -156,7 +199,7 @@ struct AIClient {
         var messages: [[String: Any]] = [["role": "system", "content": system]]
         for m in history {
             switch m.role {
-            case .user: messages.append(["role": "user", "content": m.content])
+            case .user: messages.append(["role": "user", "content": openAIContent(m)])
             case .assistant: messages.append(["role": "assistant", "content": m.content])
             case .tool: messages.append(["role": "user", "content": "[工具 \(m.toolName ?? "") 结果]\n\(m.content)"])
             case .system: break
@@ -167,13 +210,15 @@ struct AIClient {
             "messages": messages,
             "stream": true,
             "stream_options": ["include_usage": true],
-            "temperature": settings.temperature,
-            "max_tokens": settings.maxOutputTokens,
         ]
-        if settings.reasoningEffort != .off {
-            body["reasoning_effort"] = settings.reasoningEffort.rawValue
+        if settings.temperatureEnabled { body["temperature"] = settings.temperature }
+        if settings.maxOutputTokens > 0 { body["max_tokens"] = settings.maxOutputTokens }
+        if let effort = settings.reasoningEffort.apiValue {
+            body["reasoning_effort"] = effort
         }
-        if toolsEnabled { body["tools"] = Self.toolDefinitionsOpenAI }
+        var tools: [[String: Any]] = toolsEnabled ? Self.toolDefinitionsOpenAI : []
+        if browserEnabled { tools.append(Self.browserToolOpenAI) }
+        if !tools.isEmpty { body["tools"] = tools }
 
         var req = makeRequest(url: url)
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -229,7 +274,7 @@ struct AIClient {
         return u
     }
 
-    private func streamAnthropic(system: String, history: [AIMessage], toolsEnabled: Bool,
+    private func streamAnthropic(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool,
                                  into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("messages") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -237,7 +282,19 @@ struct AIClient {
         var messages: [[String: Any]] = []
         for m in history {
             switch m.role {
-            case .user: messages.append(["role": "user", "content": m.content])
+            case .user:
+                let images = m.attachments.filter { $0.kind == .image && $0.base64 != nil }
+                if images.isEmpty {
+                    messages.append(["role": "user", "content": userText(m)])
+                } else {
+                    var parts: [[String: Any]] = images.map { img in
+                        ["type": "image",
+                         "source": ["type": "base64", "media_type": img.mimeType,
+                                    "data": img.base64 ?? ""]]
+                    }
+                    parts.append(["type": "text", "text": userText(m)])
+                    messages.append(["role": "user", "content": parts])
+                }
             case .assistant: messages.append(["role": "assistant", "content": m.content])
             case .tool: messages.append(["role": "user", "content": "[工具 \(m.toolName ?? "") 结果]\n\(m.content)"])
             case .system: break
@@ -248,10 +305,12 @@ struct AIClient {
             "system": system,
             "messages": messages,
             "stream": true,
-            "temperature": settings.temperature,
-            "max_tokens": settings.maxOutputTokens,
+            "max_tokens": settings.maxOutputTokens > 0 ? settings.maxOutputTokens : 4096,
         ]
-        if toolsEnabled { body["tools"] = Self.toolDefinitionsAnthropic }
+        if settings.temperatureEnabled { body["temperature"] = settings.temperature }
+        var tools: [[String: Any]] = toolsEnabled ? Self.toolDefinitionsAnthropic : []
+        if browserEnabled { tools.append(Self.browserToolAnthropic) }
+        if !tools.isEmpty { body["tools"] = tools }
 
         var req = makeRequest(url: url)
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -307,5 +366,140 @@ struct AIClient {
         if usage.totalTokens > 0 { continuation.yield(.usage(usage)) }
         let calls = toolAccum.sorted { $0.key < $1.key }.map(\.value).filter { !$0.name.isEmpty }
         if !calls.isEmpty { continuation.yield(.toolCalls(calls)) }
+    }
+
+    // MARK: - OpenAI Responses 协议（真流式）
+
+    private func streamResponses(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool,
+                                 into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
+        guard let url = provider.endpoint("responses") else {
+            throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
+        }
+        var input: [[String: Any]] = []
+        for m in history {
+            switch m.role {
+            case .user:
+                let images = m.attachments.filter { $0.kind == .image && $0.base64 != nil }
+                if images.isEmpty {
+                    input.append(["role": "user", "content": userText(m)])
+                } else {
+                    var parts: [[String: Any]] = [["type": "input_text", "text": userText(m)]]
+                    for img in images {
+                        parts.append(["type": "input_image",
+                                      "image_url": "data:\(img.mimeType);base64,\(img.base64 ?? "")"])
+                    }
+                    input.append(["role": "user", "content": parts])
+                }
+            case .assistant:
+                input.append(["role": "assistant", "content": m.content])
+            case .tool:
+                input.append(["role": "user", "content": "[工具 \(m.toolName ?? "") 结果]\n\(m.content)"])
+            case .system:
+                break
+            }
+        }
+        var body: [String: Any] = [
+            "model": provider.selectedModel,
+            "instructions": system,
+            "input": input,
+            "stream": true,
+        ]
+        if settings.temperatureEnabled { body["temperature"] = settings.temperature }
+        if settings.maxOutputTokens > 0 { body["max_output_tokens"] = settings.maxOutputTokens }
+        if let effort = settings.reasoningEffort.apiValue {
+            body["reasoning"] = ["effort": effort]
+        }
+        var tools: [[String: Any]] = []
+        if toolsEnabled {
+            tools += [
+                ["type": "function", "name": "inspect_server",
+                 "description": "在目标服务器上执行只读巡检命令，不改变系统状态。",
+                 "parameters": ["type": "object",
+                                "properties": ["command": ["type": "string"]],
+                                "required": ["command"]]],
+                ["type": "function", "name": "execute_script",
+                 "description": "在目标服务器上执行 shell 命令，执行前可能需要用户确认，危险命令会被拦截。",
+                 "parameters": ["type": "object",
+                                "properties": ["command": ["type": "string"]],
+                                "required": ["command"]]],
+            ]
+        }
+        if browserEnabled {
+            tools.append(["type": "function", "name": "browser_open",
+                          "description": "打开一个网页 URL 并返回页面文本摘要（内置浏览器）。",
+                          "parameters": ["type": "object",
+                                         "properties": ["url": ["type": "string"]],
+                                         "required": ["url"]]])
+        }
+        if !tools.isEmpty { body["tools"] = tools }
+
+        var req = makeRequest(url: url)
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (bytes, response) = try await makeSession().bytes(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var data = Data()
+            for try await byte in bytes { data.append(byte); if data.count > 500 { break } }
+            throw AIClientError(message: "HTTP \(http.statusCode)：\(String(decoding: data, as: UTF8.self))")
+        }
+
+        var toolAccum: [String: AIToolCall] = [:]   // item_id -> call
+        var toolOrder: [String] = []
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let data = payload.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let type = obj["type"] as? String else { continue }
+            switch type {
+            case "response.output_text.delta":
+                if let delta = obj["delta"] as? String, !delta.isEmpty {
+                    continuation.yield(.textDelta(delta))
+                }
+            case "response.output_item.added":
+                if let item = obj["item"] as? [String: Any],
+                   item["type"] as? String == "function_call" {
+                    let itemID = item["id"] as? String ?? UUID().uuidString
+                    toolAccum[itemID] = AIToolCall(id: item["call_id"] as? String ?? itemID,
+                                                   name: item["name"] as? String ?? "",
+                                                   argumentsJSON: item["arguments"] as? String ?? "")
+                    toolOrder.append(itemID)
+                }
+            case "response.function_call_arguments.delta":
+                let itemID = obj["item_id"] as? String ?? ""
+                if let delta = obj["delta"] as? String {
+                    toolAccum[itemID]?.argumentsJSON += delta
+                }
+            case "response.function_call_arguments.done":
+                let itemID = obj["item_id"] as? String ?? ""
+                if let args = obj["arguments"] as? String, !args.isEmpty {
+                    toolAccum[itemID]?.argumentsJSON = args
+                }
+            case "response.completed", "response.incomplete":
+                if let resp = obj["response"] as? [String: Any],
+                   let usage = resp["usage"] as? [String: Any] {
+                    continuation.yield(.usage(parseResponsesUsage(usage)))
+                }
+            case "error", "response.failed":
+                let message = (obj["message"] as? String)
+                    ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])?["message"] as? String
+                    ?? "Responses 请求失败"
+                throw AIClientError(message: message)
+            default:
+                break
+            }
+        }
+        let calls = toolOrder.compactMap { toolAccum[$0] }.filter { !$0.name.isEmpty }
+        if !calls.isEmpty { continuation.yield(.toolCalls(calls)) }
+    }
+
+    private func parseResponsesUsage(_ usage: [String: Any]) -> TokenUsage {
+        var u = TokenUsage()
+        u.inputTokens = usage["input_tokens"] as? Int ?? 0
+        u.outputTokens = usage["output_tokens"] as? Int ?? 0
+        if let details = usage["input_tokens_details"] as? [String: Any] {
+            u.cachedInputTokens = details["cached_tokens"] as? Int ?? 0
+        }
+        return u
     }
 }

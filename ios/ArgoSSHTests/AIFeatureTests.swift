@@ -4,7 +4,7 @@ import XCTest
 final class AIFeatureTests: XCTestCase {
 
     func testProviderPresets() {
-        XCTAssertEqual(AIProviderKind.allCases.count, 7)
+        XCTAssertEqual(AIProviderKind.allCases.count, 8)
         XCTAssertEqual(AIProviderConfig.preset(.openAI).baseURL, "https://api.openai.com/v1")
         XCTAssertEqual(AIProviderConfig.preset(.deepSeek).baseURL, "https://api.deepseek.com/v1")
         XCTAssertEqual(AIProviderConfig.preset(.openRouter).baseURL, "https://openrouter.ai/api/v1")
@@ -77,6 +77,75 @@ final class AIFeatureTests: XCTestCase {
         XCTAssertEqual(s.commandTimeoutSeconds, 180)
         XCTAssertEqual(s.maxToolRounds, 50)
         XCTAssertFalse(s.socks5Enabled)
+        XCTAssertTrue(s.temperatureEnabled)
+        XCTAssertEqual(s.temperature, 0.8, accuracy: 0.001)
+        XCTAssertEqual(s.maxOutputTokens, 0, "0 = 无限制")
+        XCTAssertEqual(s.replyLanguage, "自动")
+        XCTAssertFalse(s.browserSkillEnabled, "浏览器技能默认关")
+        XCTAssertEqual(AIChatSettings.maxOutputOptions, [0, 500, 2000, 8000])
+        XCTAssertEqual(AIChatSettings.timeoutOptions, [60, 120, 180, 300, 600, 1200, 1800])
+        XCTAssertEqual(AIChatSettings.toolRoundOptions, [10, 25, 50, 100, 200, 500])
+        XCTAssertEqual(AIReasoningEffort.allCases.map(\.title),
+                       ["关闭", "最小", "低", "中", "高", "超高", "最大值"])
+    }
+
+    func testProtocolKindsAndOAuthPlaceholder() {
+        XCTAssertEqual(AIProtocolKind.allCases.map(\.title),
+                       ["OpenAI Chat Completions", "OpenAI Responses", "Anthropic Messages"])
+        XCTAssertEqual(AIProviderConfig.preset(.anthropic).protocolKind, .anthropicMessages)
+        XCTAssertEqual(AIProviderConfig.preset(.openAI).protocolKind, .openAIChat)
+        var responses = AIProviderConfig.preset(.openAI)
+        responses.protocolKind = .openAIResponses
+        XCTAssertEqual(responses.chatEndpointPreview, "https://api.openai.com/v1/responses")
+        XCTAssertTrue(AIProviderKind.openAIOAuth.isOAuth)
+        XCTAssertEqual(AIProviderKind.openAIOAuth.title, "OpenAI (OAuth)")
+        XCTAssertEqual(AIProviderKind.zhipu.title, "Zhipu GLM")
+    }
+
+    func testOldJSONStillDecodes() throws {
+        // 旧版 JSON 没有 protocolKind/新设置字段，必须能解码并给默认值
+        let providerJSON = #"{"id":"\(UUID().uuidString)","kind":"anthropic","name":"Anthropic","baseURL":"https://api.anthropic.com/v1","models":["claude-sonnet-4-5"],"selectedModel":"claude-sonnet-4-5"}"#
+        let provider = try JSONDecoder().decode(AIProviderConfig.self, from: Data(providerJSON.utf8))
+        XCTAssertEqual(provider.protocolKind, .anthropicMessages)
+        let settingsJSON = #"{"temperature":1.7,"maxOutputTokens":4096,"replyLanguage":"简体中文","customUserAgent":"MyUA"}"#
+        let settings = try JSONDecoder().decode(AIChatSettings.self, from: Data(settingsJSON.utf8))
+        XCTAssertEqual(settings.temperature, 1.0, accuracy: 0.001, "温度钳到 0-1")
+        XCTAssertEqual(settings.maxOutputTokens, 0, "不在选项里的旧值归无限制")
+        XCTAssertEqual(settings.replyLanguage, "自动")
+        XCTAssertEqual(settings.userAgentMode, "自定义")
+        XCTAssertTrue(settings.confirmCommands)
+    }
+
+    func testSkillNameValidation() {
+        XCTAssertTrue(AISkill.isValidName("skill-creator"))
+        XCTAssertTrue(AISkill.isValidName("deploy-check2"))
+        XCTAssertFalse(AISkill.isValidName("DeployCheck"))
+        XCTAssertFalse(AISkill.isValidName("-abc"))
+        XCTAssertFalse(AISkill.isValidName("abc-"))
+        XCTAssertFalse(AISkill.isValidName("a b"))
+        XCTAssertFalse(AISkill.isValidName(""))
+    }
+
+    func testQuickPromptsExactlyFour() {
+        XCTAssertEqual(AIQuickPrompt.all.count, 4)
+        XCTAssertEqual(AIQuickPrompt.all.map(\.text), [
+            "检查磁盘使用情况并找出最大的目录",
+            "为什么现在负载很高？",
+            "列出运行中的 Docker 容器及其内存占用",
+            "显示 nginx 错误日志的最后 50 行",
+        ])
+    }
+
+    func testUsageRequestCountAndStripHTML() {
+        var usage = TokenUsage()
+        usage.add(TokenUsage(inputTokens: 100, outputTokens: 20, cachedInputTokens: 30))
+        usage.add(TokenUsage(inputTokens: 50, outputTokens: 10, cachedInputTokens: 0))
+        XCTAssertEqual(usage.requestCount, 2)
+        let plain = AIBrowserTool.stripHTML(
+            "<html><head><style>x{}</style><script>evil()</script></head><body><h1>标题</h1><p>a &amp; b</p></body></html>")
+        XCTAssertTrue(plain.contains("标题"))
+        XCTAssertTrue(plain.contains("a & b"))
+        XCTAssertFalse(plain.contains("evil"))
     }
 
     func testBuiltInSkill() {

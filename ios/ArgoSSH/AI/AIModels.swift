@@ -3,22 +3,23 @@ import Foundation
 // MARK: - 服务商预设
 
 enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
-    case openAI, deepSeek, openRouter, siliconFlow, anthropic, zhipu, custom
+    case openAIOAuth, openAI, deepSeek, openRouter, siliconFlow, anthropic, zhipu, custom
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .openAIOAuth: return "OpenAI (OAuth)"
         case .openAI: return "OpenAI"
         case .deepSeek: return "DeepSeek"
         case .openRouter: return "OpenRouter"
         case .siliconFlow: return "SiliconFlow"
         case .anthropic: return "Anthropic"
-        case .zhipu: return "智谱 GLM"
+        case .zhipu: return "Zhipu GLM"
         case .custom: return "自定义"
         }
     }
     var defaultBaseURL: String {
         switch self {
-        case .openAI: return "https://api.openai.com/v1"
+        case .openAIOAuth, .openAI: return "https://api.openai.com/v1"
         case .deepSeek: return "https://api.deepseek.com/v1"
         case .openRouter: return "https://openrouter.ai/api/v1"
         case .siliconFlow: return "https://api.siliconflow.cn/v1"
@@ -29,7 +30,7 @@ enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
     }
     var defaultModels: [String] {
         switch self {
-        case .openAI: return ["gpt-4o", "gpt-4o-mini"]
+        case .openAIOAuth, .openAI: return ["gpt-4o", "gpt-4o-mini"]
         case .deepSeek: return ["deepseek-chat", "deepseek-reasoner"]
         case .openRouter: return ["openai/gpt-4o-mini"]
         case .siliconFlow: return ["deepseek-ai/DeepSeek-V3"]
@@ -39,6 +40,27 @@ enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
         }
     }
     var isAnthropicProtocol: Bool { self == .anthropic }
+    var isOAuth: Bool { self == .openAIOAuth }
+    var defaultProtocol: AIProtocolKind { self == .anthropic ? .anthropicMessages : .openAIChat }
+}
+
+enum AIProtocolKind: String, Codable, CaseIterable, Identifiable {
+    case openAIChat, openAIResponses, anthropicMessages
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .openAIChat: return "OpenAI Chat Completions"
+        case .openAIResponses: return "OpenAI Responses"
+        case .anthropicMessages: return "Anthropic Messages"
+        }
+    }
+    var chatEndpointPath: String {
+        switch self {
+        case .openAIChat: return "chat/completions"
+        case .openAIResponses: return "responses"
+        case .anthropicMessages: return "messages"
+        }
+    }
 }
 
 struct AIProviderConfig: Identifiable, Codable, Equatable {
@@ -48,12 +70,15 @@ struct AIProviderConfig: Identifiable, Codable, Equatable {
     var baseURL: String
     var models: [String]
     var selectedModel: String
+    var protocolKind: AIProtocolKind = .openAIChat
 
     static func preset(_ kind: AIProviderKind) -> AIProviderConfig {
         AIProviderConfig(kind: kind, name: kind.title, baseURL: kind.defaultBaseURL,
-                         models: kind.defaultModels, selectedModel: kind.defaultModels.first ?? "")
+                         models: kind.defaultModels, selectedModel: kind.defaultModels.first ?? "",
+                         protocolKind: kind.defaultProtocol)
     }
     /// 拼接口地址：baseURL 已带 /v1 等路径时直接接 endpoint。
+    var chatEndpointPreview: String { endpoint(protocolKind.chatEndpointPath)?.absoluteString ?? baseURL }
     func endpoint(_ path: String) -> URL? {
         let base = baseURL.trimmingCharacters(in: .whitespaces)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -64,33 +89,85 @@ struct AIProviderConfig: Identifiable, Codable, Equatable {
 // MARK: - 聊天设置
 
 enum AIReasoningEffort: String, Codable, CaseIterable, Identifiable {
-    case off, low, medium, high
+    case off, minimal, low, medium, high, xhigh, max
     var id: String { rawValue }
     var title: String {
-        switch self { case .off: return "关"; case .low: return "低"; case .medium: return "中"; case .high: return "高" }
+        switch self {
+        case .off: return "关闭"; case .minimal: return "最小"; case .low: return "低"
+        case .medium: return "中"; case .high: return "高"; case .xhigh: return "超高"; case .max: return "最大值"
+        }
     }
+    var apiValue: String? { self == .off ? nil : rawValue }
 }
 
 struct AIChatSettings: Codable, Equatable {
     var systemPrompt: String = "你是 ArgoSSH 内置的服务器运维助手。回答简洁准确；涉及服务器操作时先说明再执行，优先只读巡检。"
-    var temperature: Double = 0.7
-    var maxOutputTokens: Int = 4096
+    var temperatureEnabled: Bool = true
+    var temperature: Double = 0.8
+    var maxOutputTokens: Int = 0               // 0 = 无限制；可选 500/2000/8000
     var reasoningEffort: AIReasoningEffort = .medium
-    var replyLanguage: String = "简体中文"
-    var confirmCommands: Bool = true          // 命令确认开关，默认开
+    var replyLanguage: String = "自动"
+    var confirmCommands: Bool = true           // 命令确认开关，默认开
     var commandTimeoutSeconds: Int = 180       // 执行超时，默认 3 分钟
+    var browserSkillEnabled: Bool = false      // 浏览器技能，默认关
     var maxToolRounds: Int = 50                // 工具轮数上限
-    var customUserAgent: String = ""           // 空 = 默认
+    var userAgentMode: String = "默认"          // 默认 / 自定义
+    var customUserAgent: String = ""
     var socks5Enabled: Bool = false
+    var socks5Selection: String = "无"          // 无 / 自定义 SOCKS5
     var socks5Host: String = ""
     var socks5Port: Int = 1080
     var socks5Username: String = ""
     // SOCKS5 密码存 Keychain，不进设置 JSON
+
+    static let maxOutputOptions = [0, 500, 2000, 8000]
+    static let timeoutOptions = [60, 120, 180, 300, 600, 1200, 1800]
+    static let toolRoundOptions = [10, 25, 50, 100, 200, 500]
+    static let languageOptions = ["自动", "英语", "中文", "日语", "韩语", "西班牙语", "法语", "德语"]
+}
+
+extension AIChatSettings {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AIChatSettings()
+        systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt) ?? d.systemPrompt
+        temperatureEnabled = try c.decodeIfPresent(Bool.self, forKey: .temperatureEnabled) ?? d.temperatureEnabled
+        temperature = min(max(try c.decodeIfPresent(Double.self, forKey: .temperature) ?? d.temperature, 0), 1)
+        let maxOut = try c.decodeIfPresent(Int.self, forKey: .maxOutputTokens) ?? d.maxOutputTokens
+        maxOutputTokens = Self.maxOutputOptions.contains(maxOut) ? maxOut : 0
+        reasoningEffort = try c.decodeIfPresent(AIReasoningEffort.self, forKey: .reasoningEffort) ?? d.reasoningEffort
+        replyLanguage = try c.decodeIfPresent(String.self, forKey: .replyLanguage) ?? d.replyLanguage
+        if !Self.languageOptions.contains(replyLanguage) { replyLanguage = "自动" }
+        confirmCommands = try c.decodeIfPresent(Bool.self, forKey: .confirmCommands) ?? d.confirmCommands
+        commandTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .commandTimeoutSeconds) ?? d.commandTimeoutSeconds
+        browserSkillEnabled = try c.decodeIfPresent(Bool.self, forKey: .browserSkillEnabled) ?? d.browserSkillEnabled
+        maxToolRounds = try c.decodeIfPresent(Int.self, forKey: .maxToolRounds) ?? d.maxToolRounds
+        userAgentMode = try c.decodeIfPresent(String.self, forKey: .userAgentMode)
+            ?? ((try c.decodeIfPresent(String.self, forKey: .customUserAgent) ?? "").isEmpty ? "默认" : "自定义")
+        customUserAgent = try c.decodeIfPresent(String.self, forKey: .customUserAgent) ?? d.customUserAgent
+        socks5Enabled = try c.decodeIfPresent(Bool.self, forKey: .socks5Enabled) ?? d.socks5Enabled
+        socks5Selection = try c.decodeIfPresent(String.self, forKey: .socks5Selection)
+            ?? (socks5Enabled ? "自定义 SOCKS5" : "无")
+        socks5Host = try c.decodeIfPresent(String.self, forKey: .socks5Host) ?? d.socks5Host
+        socks5Port = try c.decodeIfPresent(Int.self, forKey: .socks5Port) ?? d.socks5Port
+        socks5Username = try c.decodeIfPresent(String.self, forKey: .socks5Username) ?? d.socks5Username
+    }
 }
 
 // MARK: - 消息 / 会话 / 用量
 
 enum AIMessageRole: String, Codable { case user, assistant, tool, system }
+
+struct AIAttachment: Identifiable, Codable, Equatable {
+    enum Kind: String, Codable { case image, file, video }
+    var id: UUID = UUID()
+    var kind: Kind
+    var name: String
+    var mimeType: String = "application/octet-stream"
+    var base64: String? = nil      // 图片随消息发给视觉模型
+    var textContent: String? = nil // 文件文本注入
+    var note: String? = nil        // 视频等占位说明
+}
 
 struct AIMessage: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
@@ -98,17 +175,38 @@ struct AIMessage: Identifiable, Codable, Equatable {
     var content: String
     var toolName: String? = nil
     var date: Date = Date()
+    var attachments: [AIAttachment] = []
+}
+
+extension AIMessage {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        role = try c.decode(AIMessageRole.self, forKey: .role)
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
+        date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
+        attachments = try c.decodeIfPresent([AIAttachment].self, forKey: .attachments) ?? []
+    }
+}
+
+struct AISentMessage: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var text: String
+    var date: Date = Date()
 }
 
 struct TokenUsage: Codable, Equatable {
     var inputTokens: Int = 0
     var outputTokens: Int = 0
     var cachedInputTokens: Int = 0
+    var requestCount: Int = 0
     var totalTokens: Int { inputTokens + outputTokens }
     mutating func add(_ other: TokenUsage) {
         inputTokens += other.inputTokens
         outputTokens += other.outputTokens
         cachedInputTokens += other.cachedInputTokens
+        requestCount += max(other.requestCount, 1)
     }
     static func format(_ n: Int) -> String {
         if n >= 1000 { return String(format: "%.1fK", Double(n) / 1000) }
@@ -123,6 +221,11 @@ struct AIConversation: Identifiable, Codable, Equatable {
     var usage: TokenUsage = TokenUsage()
     var serverID: UUID? = nil
     var updatedAt: Date = Date()
+    var contextTokens: Int = 0   // 最近一次请求的输入 token（当前上下文）
+    var summary: String {
+        messages.last { $0.role == .assistant && !$0.content.isEmpty }?.content
+            .replacingOccurrences(of: "\n", with: " ") ?? ""
+    }
 }
 
 // MARK: - 技能
@@ -134,6 +237,10 @@ struct AISkill: Identifiable, Codable, Equatable {
     var instructions: String
     var isBuiltIn: Bool = false
     var isEnabled: Bool = true
+
+    static func isValidName(_ name: String) -> Bool {
+        name.range(of: #"^[a-z0-9]+(-[a-z0-9]+)*$"#, options: .regularExpression) != nil
+    }
 
     static let skillCreator = AISkill(
         name: "skill-creator",
@@ -153,8 +260,6 @@ struct AIQuickPrompt: Identifiable {
         .init(icon: "gauge.with.dots.needle.67percent", text: "为什么现在负载很高？"),
         .init(icon: "shippingbox", text: "列出运行中的 Docker 容器及其内存占用"),
         .init(icon: "doc.text.magnifyingglass", text: "显示 nginx 错误日志的最后 50 行"),
-        .init(icon: "network", text: "检查 argosbx 节点服务是否正常运行"),
-        .init(icon: "shield.lefthalf.filled", text: "巡检这台服务器的安全风险"),
     ]
 }
 
@@ -259,4 +364,43 @@ enum AIPlanGuard {
         hasServer && !planMode
     }
     static let blockedMessage = "计划模式下不执行命令，只出方案。关掉计划模式后再让我执行。"
+}
+
+
+extension AIProviderConfig {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try c.decode(AIProviderKind.self, forKey: .kind)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? kind.title
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? kind.defaultBaseURL
+        models = try c.decodeIfPresent([String].self, forKey: .models) ?? []
+        selectedModel = try c.decodeIfPresent(String.self, forKey: .selectedModel) ?? ""
+        protocolKind = try c.decodeIfPresent(AIProtocolKind.self, forKey: .protocolKind) ?? kind.defaultProtocol
+    }
+}
+
+
+extension TokenUsage {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        inputTokens = try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
+        outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+        cachedInputTokens = try c.decodeIfPresent(Int.self, forKey: .cachedInputTokens) ?? 0
+        requestCount = try c.decodeIfPresent(Int.self, forKey: .requestCount) ?? 0
+    }
+}
+
+
+extension AIConversation {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "新聊天"
+        messages = try c.decodeIfPresent([AIMessage].self, forKey: .messages) ?? []
+        usage = try c.decodeIfPresent(TokenUsage.self, forKey: .usage) ?? TokenUsage()
+        serverID = try c.decodeIfPresent(UUID.self, forKey: .serverID)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens) ?? 0
+    }
 }

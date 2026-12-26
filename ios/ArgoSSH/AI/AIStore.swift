@@ -8,6 +8,8 @@ final class AIStore: ObservableObject {
     @Published var settings = AIChatSettings()
     @Published var conversations: [AIConversation] = []
     @Published var skills: [AISkill] = []
+    @Published var sentMessages: [AISentMessage] = []
+    @Published var openChatIDs: [UUID] = []   // Open Chats：后台打开的会话
 
     private let defaults = UserDefaults.standard
 
@@ -71,7 +73,39 @@ final class AIStore: ObservableObject {
 
     func deleteConversation(_ conversation: AIConversation) {
         conversations.removeAll { $0.id == conversation.id }
+        openChatIDs.removeAll { $0 == conversation.id }
         save()
+    }
+
+    // MARK: - 已发送消息 / Open Chats
+
+    func recordSent(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, sentMessages.first?.text != t else { return }
+        sentMessages.insert(AISentMessage(text: t), at: 0)
+        if sentMessages.count > 200 { sentMessages = Array(sentMessages.prefix(200)) }
+        save()
+    }
+
+    func deleteSent(_ message: AISentMessage) {
+        sentMessages.removeAll { $0.id == message.id }
+        save()
+    }
+
+    func markOpen(_ conversationID: UUID) {
+        if !openChatIDs.contains(conversationID) {
+            openChatIDs.append(conversationID)
+            save()
+        }
+    }
+
+    func closeChat(_ conversationID: UUID) {
+        openChatIDs.removeAll { $0 == conversationID }
+        save()
+    }
+
+    var openConversations: [AIConversation] {
+        openChatIDs.compactMap { id in conversations.first { $0.id == id } }
     }
 
     func upsertSkill(_ skill: AISkill) {
@@ -118,6 +152,14 @@ final class AIStore: ObservableObject {
         } else {
             skills = [.skillCreator]
         }
+        if let data = defaults.data(forKey: "ai.sentMessages.v1"),
+           let decoded = try? JSONDecoder().decode([AISentMessage].self, from: data) {
+            sentMessages = decoded
+        }
+        if let data = defaults.data(forKey: "ai.openChatIDs.v1"),
+           let decoded = try? JSONDecoder().decode([UUID].self, from: data) {
+            openChatIDs = decoded
+        }
     }
 
     private func save() {
@@ -133,6 +175,12 @@ final class AIStore: ObservableObject {
         }
         if let data = try? JSONEncoder().encode(skills) {
             defaults.set(data, forKey: "ai.skills.v1")
+        }
+        if let data = try? JSONEncoder().encode(sentMessages) {
+            defaults.set(data, forKey: "ai.sentMessages.v1")
+        }
+        if let data = try? JSONEncoder().encode(openChatIDs) {
+            defaults.set(data, forKey: "ai.openChatIDs.v1")
         }
     }
 }

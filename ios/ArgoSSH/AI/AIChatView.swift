@@ -1,4 +1,8 @@
 import SwiftUI
+import PhotosUI
+import Combine
+import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - 聊天引擎
 
@@ -42,13 +46,15 @@ final class AIChatEngine: ObservableObject {
     }
 
     /// 发送一轮：流式回复 + 工具调用循环（上限 settings.maxToolRounds）。
-    func send(text: String, ai: AIStore, server: ServerProfile?, extraSystem: String? = nil) {
+    func send(text: String, attachments: [AIAttachment] = [], ai: AIStore, server: ServerProfile?, extraSystem: String? = nil) {
         guard let provider = ai.activeProvider, !provider.selectedModel.isEmpty else {
             errorMessage = "还没配置模型，先到「模型设置」添加服务商并选模型。"
             return
         }
-        conversation.messages.append(AIMessage(role: .user, content: text))
+        conversation.messages.append(AIMessage(role: .user, content: text, attachments: attachments))
         conversation.serverID = server?.id
+        ai.recordSent(text)
+        ai.markOpen(conversation.id)
         ai.upsertConversation(conversation)
         isStreaming = true
         errorMessage = nil
@@ -69,7 +75,8 @@ final class AIChatEngine: ObservableObject {
                     let toolsEnabled = AIPlanGuard.toolsEnabled(planMode: planMode, hasServer: server != nil)
                     for try await event in client.streamChat(system: system,
                                                              history: Array(conversation.messages.dropLast()),
-                                                             toolsEnabled: toolsEnabled) {
+                                                             toolsEnabled: toolsEnabled,
+                                                             browserEnabled: ai.settings.browserSkillEnabled && !planMode) {
                         switch event {
                         case .textDelta(let delta):
                             assistantText += delta
@@ -78,6 +85,7 @@ final class AIChatEngine: ObservableObject {
                             toolCalls = calls
                         case .usage(let usage):
                             conversation.usage.add(usage)
+                            conversation.contextTokens = usage.inputTokens
                         case .finished:
                             break
                         }
@@ -97,7 +105,8 @@ final class AIChatEngine: ObservableObject {
                 }
                 ai.upsertConversation(conversation)
 
-                guard let server, !toolCalls.isEmpty, !planMode else { return }
+                guard !toolCalls.isEmpty, !planMode,
+                      server != nil || ai.settings.browserSkillEnabled else { return }
                 for call in toolCalls {
                     let result = await runTool(call, ai: ai, server: server)
                     conversation.messages.append(AIMessage(role: .tool, content: result, toolName: call.name))
@@ -119,6 +128,12 @@ final class AIChatEngine: ObservableObject {
                      "回复语言：\(ai.settings.replyLanguage)。"]
         if planMode {
             parts.append("当前是计划模式：只给出分析与执行计划，不要调用工具，不要真的执行命令。")
+        }
+        if ai.settings.browserSkillEnabled && !planMode {
+            parts.append("浏览器技能已启用：需要查看网页时用 browser_open 工具打开 URL。")
+        }
+        if planMode {
+            // 上面已说明计划模式
         } else if let server {
             parts.append("目标服务器：\(server.displayName)（\(server.username)@\(server.host):\(server.port)）。需要查看或操作服务器时用 inspect_server（只读巡检）/ execute_script（执行命令）工具。")
         } else {
@@ -131,9 +146,14 @@ final class AIChatEngine: ObservableObject {
         return parts.joined(separator: "\n\n")
     }
 
-    private func runTool(_ call: AIToolCall, ai: AIStore, server: ServerProfile) async -> String {
+    private func runTool(_ call: AIToolCall, ai: AIStore, server: ServerProfile?) async -> String {
         // Plan 模式硬边界：即使模型硬发工具调用也直接拒绝，绝不执行
         guard !planMode else { return AIPlanGuard.blockedMessage }
+        if call.name == "browser_open" {
+            guard ai.settings.browserSkillEnabled else { return "浏览器技能未启用。" }
+            return await AIBrowserTool.fetchText(urlString: call.url)
+        }
+        guard let server else { return "没有选目标服务器，不能执行服务器命令。" }
         let command = call.command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty else { return "工具参数里没有命令。" }
         if let reason = DangerCommandGuard.blockReason(for: command) {
@@ -178,22 +198,81 @@ final class AIChatEngine: ObservableObject {
     }
 }
 
+// MARK: - 多会话管理（Open Chats 后台切换，流式不中断）
+
+@MainActor
+final class AIChatSessionManager: ObservableObject {
+    @Published private(set) var currentID: UUID
+    private var engines: [UUID: AIChatEngine] = [:]
+    private var cancellable: AnyCancellable?
+
+    init(conversation: AIConversation) {
+        currentID = conversation.id
+        engines[conversation.id] = AIChatEngine(conversation: conversation)
+        observeCurrent()
+    }
+
+    var current: AIChatEngine {
+        if let engine = engines[currentID] { return engine }
+        let engine = AIChatEngine(conversation: AIConversation(id: currentID))
+        engines[currentID] = engine
+        return engine
+    }
+
+    func switchTo(_ conversation: AIConversation) {
+        if engines[conversation.id] == nil {
+            engines[conversation.id] = AIChatEngine(conversation: conversation)
+        }
+        currentID = conversation.id
+        observeCurrent()
+    }
+
+    @discardableResult
+    func newChat() -> AIConversation {
+        let conversation = AIConversation()
+        engines[conversation.id] = AIChatEngine(conversation: conversation)
+        currentID = conversation.id
+        observeCurrent()
+        return conversation
+    }
+
+    private func observeCurrent() {
+        cancellable = engines[currentID]?.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+}
+
 // MARK: - 聊天页
 
 struct AIChatView: View {
     @EnvironmentObject private var ai: AIStore
     @EnvironmentObject private var serverStore: ServerStore
-    @StateObject private var engine: AIChatEngine
+    @StateObject private var sessions: AIChatSessionManager
     @State private var input: String = ""
+    @State private var attachments: [AIAttachment] = []
     @State private var showHistory = false
+    @State private var showOpenChats = false
+    @State private var showSentMessages = false
+    @State private var showUsage = false
+    @State private var showSkillPanel = false
+    @State private var showBrowser = false
     @State private var showServerPicker = false
     @State private var showModelSettings = false
     @State private var showChatSettings = false
     @State private var showSkills = false
+    @State private var showFileImporter = false
+    @State private var showPhotoPicker = false
+    @State private var showVideoPicker = false
+    @State private var showCamera = false
+    @State private var cameraUnavailable = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var videoItem: PhotosPickerItem?
     @State private var selectedServerID: UUID?
 
+    private var engine: AIChatEngine { sessions.current }
+
     init(conversation: AIConversation = AIConversation(), preselectedServer: ServerProfile? = nil) {
-        _engine = StateObject(wrappedValue: AIChatEngine(conversation: conversation))
+        _sessions = StateObject(wrappedValue: AIChatSessionManager(conversation: conversation))
         _selectedServerID = State(initialValue: preselectedServer?.id ?? conversation.serverID)
     }
 
@@ -247,24 +326,70 @@ struct AIChatView: View {
             inputBar
         }
         .glassPage()
-        .navigationTitle(ai.activeProvider?.selectedModel ?? "AI 聊天")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Menu {
+                    ForEach(ai.providers) { provider in
+                        Menu(provider.name) {
+                            ForEach(provider.models, id: \.self) { model in
+                                Button {
+                                    ai.selectModel(providerID: provider.id, model: model)
+                                } label: {
+                                    if ai.activeProvider?.id == provider.id,
+                                       provider.selectedModel == model {
+                                        Label(model, systemImage: "checkmark")
+                                    } else {
+                                        Text(model)
+                                    }
+                                }
+                            }
+                            if provider.models.isEmpty {
+                                Text("没有模型，先同步或手动添加")
+                            }
+                        }
+                    }
+                    if ai.providers.isEmpty {
+                        Text("还没有服务商")
+                    }
+                    Divider()
+                    Button { showServerPicker = true } label: {
+                        Label(selectedServer.map { "目标服务器：\($0.displayName)" } ?? "目标服务器：未选择",
+                              systemImage: "server.rack")
+                    }
+                    Button { showModelSettings = true } label: {
+                        Label("模型设置", systemImage: "cpu")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(ai.activeProvider?.selectedModel.isEmpty == false
+                             ? ai.activeProvider!.selectedModel : "AI 聊天")
+                            .font(.headline).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption.bold())
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button { newChat() } label: { Label("新聊天", systemImage: "plus.circle") }
+                    Button { showOpenChats = true } label: { Label("Open Chats", systemImage: "rectangle.stack") }
                     Button { showHistory = true } label: { Label("聊天历史", systemImage: "clock.arrow.circlepath") }
+                    Button { showSentMessages = true } label: { Label("已发送消息", systemImage: "paperplane") }
                     Divider()
                     Button { showModelSettings = true } label: { Label("模型设置", systemImage: "cpu") }
                     Button { showChatSettings = true } label: { Label("聊天设置", systemImage: "slider.horizontal.3") }
                     Button { showSkills = true } label: { Label("技能", systemImage: "sparkles") }
+                    if ai.settings.browserSkillEnabled {
+                        Button { showBrowser = true } label: { Label("浏览器", systemImage: "globe") }
+                    }
                     Divider()
                     Section("Token 用量") {
                         Text("总计：\(TokenUsage.format(engine.conversation.usage.totalTokens))")
                         Text("输入：\(TokenUsage.format(engine.conversation.usage.inputTokens))")
                         Text("缓存输入：\(TokenUsage.format(engine.conversation.usage.cachedInputTokens))")
-                        Text("输出：\(TokenUsage.format(engine.conversation.usage.outputTokens))")
                     }
+                    Button { showUsage = true } label: { Label("用量详情", systemImage: "chart.bar") }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -272,9 +397,30 @@ struct AIChatView: View {
         }
         .sheet(isPresented: $showHistory) {
             AIHistoryView { conversation in
-                engine.conversation = conversation
+                sessions.switchTo(conversation)
+                ai.markOpen(conversation.id)
                 selectedServerID = conversation.serverID
             }
+        }
+        .sheet(isPresented: $showOpenChats) {
+            AIOpenChatsView(currentID: sessions.currentID, onPick: { conversation in
+                sessions.switchTo(conversation)
+                selectedServerID = conversation.serverID
+            }, onNew: { newChat() })
+        }
+        .sheet(isPresented: $showSentMessages) {
+            AISentMessagesView { input = $0 }
+        }
+        .sheet(isPresented: $showUsage) {
+            AIUsageDetailView(conversation: engine.conversation)
+        }
+        .sheet(isPresented: $showSkillPanel) {
+            AISkillPanelView(onPickSkill: { skill in
+                input = "/skill \(skill.name) "
+            }, onPickCommand: { input = $0 })
+        }
+        .sheet(isPresented: $showBrowser) {
+            AIBrowserView()
         }
         .sheet(isPresented: $showServerPicker) {
             AIServerPickerView(selectedServerID: $selectedServerID)
@@ -287,6 +433,46 @@ struct AIChatView: View {
         }
         .sheet(isPresented: $showSkills) {
             NavigationStack { AISkillsView() }
+        }
+        .fileImporter(isPresented: $showFileImporter,
+                      allowedContentTypes: [.item],
+                      allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result {
+                attachments += urls.map { AIAttachmentLoader.fileAttachment(url: $0) }
+            }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .photosPicker(isPresented: $showVideoPicker, selection: $videoItem, matching: .videos)
+        .sheet(isPresented: $showCamera) {
+            AICameraPicker { image in
+                if let att = AIAttachmentLoader.imageAttachment(image, name: "camera.jpg") {
+                    attachments.append(att)
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("相机不可用", isPresented: $cameraUnavailable) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("这台设备没有可用相机（或未授权），改用照片或文件附件。")
+        }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data),
+                   let att = AIAttachmentLoader.imageAttachment(image) {
+                    attachments.append(att)
+                }
+                photoItem = nil
+            }
+        }
+        .onChange(of: videoItem) { _, item in
+            guard let item else { return }
+            attachments.append(AIAttachment(
+                kind: .video, name: "video.mov", mimeType: "video/quicktime",
+                note: "视频附件已选入；当前模型接口不直接发送视频内容，仅作占位说明随消息发送。"))
+            videoItem = nil
         }
         .confirmationDialog("在 \(engine.pendingCommand?.serverName ?? "") 上执行命令？",
                             isPresented: Binding(get: { engine.pendingCommand != nil },
@@ -301,13 +487,24 @@ struct AIChatView: View {
 
     private var emptyState: some View {
         VStack(spacing: GlassTheme.cardSpacing) {
-            VStack(spacing: 6) {
+            VStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 34))
+                    .foregroundStyle(GlassTheme.accent)
+                    .frame(width: 76, height: 76)
+                    .glassEffect(.regular, in: .circle)
                 Text("需要我帮你处理什么？").font(.title3.bold())
                 Text(selectedServer == nil
                      ? "在下方选择服务器后我可以直接巡检和执行命令，或直接提问纯聊天。"
                      : "已选目标服务器：\(selectedServer?.displayName ?? "")，可以直接让我巡检或执行。")
                     .font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                if selectedServer == nil {
+                    Button { showServerPicker = true } label: {
+                        Label("选择服务器", systemImage: "server.rack")
+                    }
+                    .buttonStyle(.glass)
+                }
             }
             .padding(.top, 24)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
@@ -342,12 +539,21 @@ struct AIChatView: View {
         case .user:
             HStack {
                 Spacer(minLength: 40)
-                Text(message.content)
+                VStack(alignment: .trailing, spacing: 6) {
+                    ForEach(message.attachments) { att in
+                        Label(att.name, systemImage: att.kind == .image
+                              ? "photo" : (att.kind == .video ? "film" : "doc"))
+                            .font(.caption)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Capsule().fill(GlassTheme.accent.opacity(0.18)))
+                    }
+                    Text(message.content)
                     .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(GlassTheme.accent.opacity(0.85)))
-                    .foregroundStyle(.white)
-                    .textSelection(.enabled)
+                        .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(GlassTheme.accent.opacity(0.85)))
+                        .foregroundStyle(.white)
+                        .textSelection(.enabled)
+                }
             }
         case .assistant:
             GlassCard {
@@ -375,6 +581,25 @@ struct AIChatView: View {
 
     private var inputBar: some View {
         VStack(spacing: 8) {
+            if !attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(attachments) { att in
+                            HStack(spacing: 5) {
+                                Image(systemName: att.kind == .image
+                                      ? "photo" : (att.kind == .video ? "film" : "doc"))
+                                Text(att.name).lineLimit(1)
+                                Button {
+                                    attachments.removeAll { $0.id == att.id }
+                                } label: { Image(systemName: "xmark.circle.fill") }
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Capsule().fill(GlassTheme.accent.opacity(0.18)))
+                        }
+                    }
+                }
+            }
             HStack(spacing: 8) {
                 TextField("消息（/ 查看斜杠命令）", text: $input, axis: .vertical)
                     .lineLimit(1...5)
@@ -388,21 +613,44 @@ struct AIChatView: View {
                     Button { submit() } label: {
                         Image(systemName: "arrow.up.circle.fill").font(.title2)
                     }
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
                     .accessibilityLabel("发送")
                 }
             }
             HStack(spacing: 8) {
-                Button { newChat() } label: {
+                Menu {
+                    Button { showFileImporter = true } label: {
+                        Label("文件（复制到 AI 工作目录）", systemImage: "doc")
+                    }
+                    Button { showPhotoPicker = true } label: {
+                        Label("照片", systemImage: "photo")
+                    }
+                    Button { showVideoPicker = true } label: {
+                        Label("视频", systemImage: "film")
+                    }
+                    Button {
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                            showCamera = true
+                        } else {
+                            cameraUnavailable = true
+                        }
+                    } label: {
+                        Label("相机", systemImage: "camera")
+                    }
+                    Divider()
+                    Button { showSentMessages = true } label: {
+                        Label("已发送消息", systemImage: "paperplane")
+                    }
+                } label: {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(.glass)
-                .accessibilityLabel("新聊天")
-                Button { input = "/" } label: {
+                .accessibilityLabel("添加附件")
+                Button { showSkillPanel = true } label: {
                     Text("/").font(.headline)
                 }
                 .buttonStyle(.glass)
-                .accessibilityLabel("斜杠命令")
+                .accessibilityLabel("技能与斜杠命令")
                 Button {
                     engine.planMode.toggle()
                 } label: {
@@ -420,8 +668,13 @@ struct AIChatView: View {
                 }
                 .buttonStyle(.glass)
                 Spacer()
-                Text(TokenUsage.format(engine.conversation.usage.totalTokens))
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Button { showUsage = true } label: {
+                    Label(TokenUsage.format(engine.conversation.usage.totalTokens),
+                          systemImage: "chart.bar")
+                        .font(.caption).monospacedDigit()
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel("Token 用量详情")
             }
             .font(.subheadline)
         }
@@ -430,19 +683,25 @@ struct AIChatView: View {
     }
 
     private func newChat() {
-        engine.stop()
-        engine.conversation = AIConversation()
+        let conversation = sessions.newChat()
+        ai.markOpen(conversation.id)
+        ai.upsertConversation(conversation)
+        attachments = []
+        input = ""
     }
 
     private func submit() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty || !attachments.isEmpty else { return }
         input = ""
-        if let command = AISlashCommand.parse(text) {
+        if attachments.isEmpty, let command = AISlashCommand.parse(text) {
             handleSlash(command, raw: text)
             return
         }
-        engine.send(text: text, ai: ai, server: selectedServer)
+        let sending = attachments
+        attachments = []
+        engine.send(text: text.isEmpty ? "请查看附件。" : text,
+                    attachments: sending, ai: ai, server: selectedServer)
     }
 
     private func handleSlash(_ command: AISlashCommand, raw: String) {
@@ -491,35 +750,40 @@ struct AIChatView: View {
 struct AIHistoryView: View {
     @EnvironmentObject private var ai: AIStore
     @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
     var onPick: (AIConversation) -> Void
+
+    private var filtered: [AIConversation] {
+        search.isEmpty ? ai.conversations
+            : ai.conversations.filter {
+                $0.title.localizedCaseInsensitiveContains(search)
+                    || $0.summary.localizedCaseInsensitiveContains(search)
+            }
+    }
+    private var today: [AIConversation] {
+        filtered.filter { Calendar.current.isDateInToday($0.updatedAt) }
+    }
+    private var earlier: [AIConversation] {
+        filtered.filter { !Calendar.current.isDateInToday($0.updatedAt) }
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: GlassTheme.cardSpacing) {
-                    if ai.conversations.isEmpty {
-                        GlassCard { Text("还没有聊天历史。").foregroundStyle(.secondary) }
-                    }
-                    ForEach(ai.conversations) { conversation in
+                    if filtered.isEmpty {
                         GlassCard {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(conversation.title).font(.headline).lineLimit(1)
-                                    Text("\(conversation.messages.count) 条 · \(TokenUsage.format(conversation.usage.totalTokens)) tokens")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button(role: .destructive) {
-                                    ai.deleteConversation(conversation)
-                                } label: { Image(systemName: "trash") }
-                                .buttonStyle(.glass)
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                onPick(conversation)
-                                dismiss()
-                            }
+                            Text(ai.conversations.isEmpty ? "还没有聊天历史。" : "没有匹配的聊天。")
+                                .foregroundStyle(.secondary)
                         }
+                    }
+                    if !today.isEmpty {
+                        sectionTitle("今天")
+                        ForEach(today) { row($0) }
+                    }
+                    if !earlier.isEmpty {
+                        sectionTitle("更早")
+                        ForEach(earlier) { row($0) }
                     }
                 }
                 .padding(.horizontal, GlassTheme.pagePadding)
@@ -528,10 +792,42 @@ struct AIHistoryView: View {
             .glassPage()
             .navigationTitle("聊天历史")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "搜索聊天")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.headline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ conversation: AIConversation) -> some View {
+        GlassCard {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(conversation.title).font(.headline).lineLimit(1)
+                    if !conversation.summary.isEmpty {
+                        Text(conversation.summary)
+                            .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Text("\(conversation.updatedAt.formatted(date: .abbreviated, time: .shortened)) · \(conversation.messages.count) 条 · \(TokenUsage.format(conversation.usage.totalTokens)) tokens")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(role: .destructive) {
+                    ai.deleteConversation(conversation)
+                } label: { Image(systemName: "trash") }
+                .buttonStyle(.glass)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onPick(conversation)
+                dismiss()
             }
         }
     }
@@ -541,6 +837,15 @@ struct AIServerPickerView: View {
     @EnvironmentObject private var serverStore: ServerStore
     @Environment(\.dismiss) private var dismiss
     @Binding var selectedServerID: UUID?
+    @State private var search = ""
+
+    private var filteredServers: [ServerProfile] {
+        search.isEmpty ? serverStore.servers
+            : serverStore.servers.filter {
+                $0.displayName.localizedCaseInsensitiveContains(search)
+                    || $0.host.localizedCaseInsensitiveContains(search)
+            }
+    }
 
     var body: some View {
         NavigationStack {
@@ -555,7 +860,7 @@ struct AIServerPickerView: View {
                     }
                     Text("服务器").font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(serverStore.servers) { server in
+                    ForEach(filteredServers) { server in
                         GlassCard {
                             HStack(spacing: 10) {
                                 Image(systemName: "server.rack")
@@ -585,6 +890,7 @@ struct AIServerPickerView: View {
             .glassPage()
             .navigationTitle("目标服务器")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "搜索服务器")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("清空") { selectedServerID = nil }

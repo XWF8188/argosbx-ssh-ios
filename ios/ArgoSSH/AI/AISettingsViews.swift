@@ -6,6 +6,7 @@ struct AIModelSettingsView: View {
     @EnvironmentObject private var ai: AIStore
     @State private var editing: AIProviderConfig?
     @State private var addingKind: AIProviderKind?
+    @State private var showOAuthNote = false
 
     var body: some View {
         ScrollView {
@@ -23,7 +24,7 @@ struct AIModelSettingsView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
                                         Text(provider.name).font(.headline)
-                                        Text(provider.kind.title)
+                                        Text(provider.protocolKind.title)
                                             .font(.caption2)
                                             .padding(.horizontal, 6).padding(.vertical, 2)
                                             .background(Capsule().fill(GlassTheme.accent.opacity(0.18)))
@@ -79,7 +80,13 @@ struct AIModelSettingsView: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     ForEach(AIProviderKind.allCases) { kind in
-                        Button(kind.title) { addingKind = kind }
+                        Button(kind.title) {
+                            if kind.isOAuth {
+                                showOAuthNote = true
+                            } else {
+                                addingKind = kind
+                            }
+                        }
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -91,6 +98,11 @@ struct AIModelSettingsView: View {
         }
         .sheet(item: $addingKind) { kind in
             AIProviderEditView(provider: .preset(kind), isNew: true)
+        }
+        .alert("OpenAI (OAuth) 暂未接入", isPresented: $showOAuthNote) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("OAuth 需要 ChatGPT 账号授权流程，目前不可用，不会假装已连接。请改用 OpenAI 等 API Key 服务商。")
         }
     }
 
@@ -109,6 +121,7 @@ struct AIProviderEditView: View {
     @State private var status: String?
     @State private var busy = false
     @State private var confirmDelete = false
+    @State private var showAPIKey = false
 
     var body: some View {
         NavigationStack {
@@ -117,15 +130,40 @@ struct AIProviderEditView: View {
                     GlassCard(title: "服务商") {
                         VStack(spacing: 10) {
                             TextField("名称", text: $provider.name).glassField()
+                            Picker("协议", selection: $provider.protocolKind) {
+                                ForEach(AIProtocolKind.allCases) { proto in
+                                    Text(proto.title).tag(proto)
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                if showAPIKey {
+                                    TextField("API Key（只存 Keychain）", text: $apiKey)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .glassField()
+                                } else {
+                                    SecureField("API Key（只存 Keychain）", text: $apiKey)
+                                        .glassField()
+                                }
+                                Button { showAPIKey.toggle() } label: {
+                                    Image(systemName: showAPIKey ? "eye.slash" : "eye")
+                                }
+                                .buttonStyle(.glass)
+                                .accessibilityLabel(showAPIKey ? "隐藏 API Key" : "显示 API Key")
+                            }
                             TextField("Base URL", text: $provider.baseURL)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .glassField()
-                            SecureField("API Key（只存 Keychain）", text: $apiKey).glassField()
-                            Text("协议：\(provider.kind.isAnthropicProtocol ? "Anthropic Messages" : "OpenAI 兼容")")
-                                .font(.footnote).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("接口地址预览").font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: provider.chatEndpointPreview)
+                                    .font(.caption.monospaced()).lineLimit(2)
+                                Text(verbatim: provider.endpoint("models")?.absoluteString ?? "")
+                                    .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     GlassCard(title: "模型") {
@@ -270,26 +308,30 @@ struct AIChatSettingsView: View {
                 }
                 GlassCard(title: "生成参数") {
                     VStack(spacing: 12) {
-                        HStack {
-                            Text("温度")
-                            Slider(value: $ai.settings.temperature, in: 0...2, step: 0.1)
-                            Text(String(format: "%.1f", ai.settings.temperature))
-                                .monospacedDigit().frame(width: 36, alignment: .trailing)
+                        Toggle("温度", isOn: $ai.settings.temperatureEnabled)
+                            .tint(GlassTheme.accent)
+                        if ai.settings.temperatureEnabled {
+                            HStack {
+                                Slider(value: $ai.settings.temperature, in: 0...1, step: 0.01)
+                                Text(String(format: "%.2f", ai.settings.temperature))
+                                    .monospacedDigit().frame(width: 44, alignment: .trailing)
+                            }
                         }
-                        Stepper("最大输出 Token：\(ai.settings.maxOutputTokens)",
-                                value: $ai.settings.maxOutputTokens, in: 256...65536, step: 256)
+                        Picker("最大输出", selection: $ai.settings.maxOutputTokens) {
+                            Text("无限制").tag(0)
+                            Text("500").tag(500)
+                            Text("2000").tag(2000)
+                            Text("8000").tag(8000)
+                        }
                         Picker("推理强度", selection: $ai.settings.reasoningEffort) {
                             ForEach(AIReasoningEffort.allCases) { e in
                                 Text(e.title).tag(e)
                             }
                         }
-                        HStack {
-                            Text("回复语言")
-                            Spacer()
-                            TextField("简体中文", text: $ai.settings.replyLanguage)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 140)
-                                .glassField()
+                        Picker("回复语言", selection: $ai.settings.replyLanguage) {
+                            ForEach(AIChatSettings.languageOptions, id: \.self) { lang in
+                                Text(lang).tag(lang)
+                            }
                         }
                     }
                 }
@@ -298,26 +340,56 @@ struct AIChatSettingsView: View {
                         Toggle("确认服务器命令", isOn: $ai.settings.confirmCommands)
                             .tint(GlassTheme.accent)
                         Picker("执行超时", selection: $ai.settings.commandTimeoutSeconds) {
-                            Text("1 分钟").tag(60)
-                            Text("3 分钟").tag(180)
-                            Text("5 分钟").tag(300)
-                            Text("10 分钟").tag(600)
+                            ForEach(AIChatSettings.timeoutOptions, id: \.self) { seconds in
+                                Text("\(seconds / 60) 分钟").tag(seconds)
+                            }
                         }
-                        Stepper("工具轮数上限：\(ai.settings.maxToolRounds)",
-                                value: $ai.settings.maxToolRounds, in: 1...100, step: 1)
+                        Toggle("浏览器技能", isOn: $ai.settings.browserSkillEnabled)
+                            .tint(GlassTheme.accent)
+                        NavigationLink {
+                            AISkillsView()
+                        } label: {
+                            HStack {
+                                Text("用户技能")
+                                Spacer()
+                                Text("已启用 \(ai.enabledSkills.count)/\(ai.skills.count)")
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                        Picker("工具轮数上限", selection: $ai.settings.maxToolRounds) {
+                            ForEach(AIChatSettings.toolRoundOptions, id: \.self) { rounds in
+                                Text("\(rounds)").tag(rounds)
+                            }
+                        }
                     }
                 }
-                GlassCard(title: "User Agent", footer: "自定义 User-Agent 会随每个 AI 请求发送。部分服务商仅向特定客户端应用提供某些模型。留空为默认。") {
-                    TextField("默认", text: $ai.settings.customUserAgent)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .glassField()
+                GlassCard(title: "User Agent", footer: "自定义 User-Agent 会随每个 AI 请求发送。部分服务商仅向特定客户端应用提供某些模型。") {
+                    VStack(spacing: 10) {
+                        Picker("User Agent", selection: $ai.settings.userAgentMode) {
+                            Text("默认").tag("默认")
+                            Text("自定义").tag("自定义")
+                        }
+                        if ai.settings.userAgentMode == "自定义" {
+                            TextField("自定义 User Agent", text: $ai.settings.customUserAgent)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .glassField()
+                        }
+                    }
                 }
                 GlassCard(title: "网络 · SOCKS5 代理", footer: "开启后 AI 请求走 SOCKS5 代理。密码只存 Keychain。") {
                     VStack(spacing: 10) {
-                        Toggle("启用 SOCKS5 代理", isOn: $ai.settings.socks5Enabled)
-                            .tint(GlassTheme.accent)
-                        if ai.settings.socks5Enabled {
+                        Picker("选择代理", selection: $ai.settings.socks5Selection) {
+                            Text("无").tag("无")
+                            Text("自定义 SOCKS5").tag("自定义 SOCKS5")
+                        }
+                        .onChange(of: ai.settings.socks5Selection) { _, selection in
+                            ai.settings.socks5Enabled = selection != "无"
+                        }
+                        if ai.settings.socks5Selection != "无" {
                             TextField("代理主机", text: $ai.settings.socks5Host)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
@@ -362,6 +434,15 @@ struct AISkillsView: View {
     @EnvironmentObject private var ai: AIStore
     @State private var editing: AISkill?
     @State private var isAdding = false
+    @State private var search = ""
+
+    private var filteredSkills: [AISkill] {
+        search.isEmpty ? ai.skills
+            : ai.skills.filter {
+                $0.name.localizedCaseInsensitiveContains(search)
+                    || $0.description.localizedCaseInsensitiveContains(search)
+            }
+    }
 
     var body: some View {
         ScrollView {
@@ -374,7 +455,7 @@ struct AISkillsView: View {
                 Text("已启用 \(ai.enabledSkills.count)/\(ai.skills.count)")
                     .font(.footnote).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                ForEach(ai.skills) { skill in
+                ForEach(filteredSkills) { skill in
                     GlassCard {
                         HStack(spacing: 12) {
                             Image(systemName: "star.fill")
@@ -437,15 +518,22 @@ struct AISkillEditView: View {
                 VStack(spacing: GlassTheme.cardSpacing) {
                     GlassCard(title: "技能") {
                         VStack(spacing: 10) {
-                            TextField("名称，如 deploy-check", text: $skill.name)
+                            TextField("名称（小写字母、数字、连字符），如 deploy-check", text: $skill.name)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .glassField()
-                            TextField("一句话描述", text: $skill.description).glassField()
+                            TextField("描述：说明用途和触发时机", text: $skill.description).glassField()
                             Toggle("启用", isOn: $skill.isEnabled).tint(GlassTheme.accent)
                         }
                     }
-                    GlassCard(title: "指令", footer: "启用后会拼进系统提示词；聊天里 /skill 名称 也可单独调用。") {
+                    if !skill.name.isEmpty, !AISkill.isValidName(skill.name) {
+                        GlassCard {
+                            Label("名称只能用小写字母、数字和连字符，如 deploy-check。",
+                                  systemImage: "exclamationmark.triangle")
+                                .font(.footnote).foregroundStyle(.red)
+                        }
+                    }
+                    GlassCard(title: "指令（Markdown）", footer: "启用后会拼进系统提示词；聊天里 /skill 名称 也可单独调用。") {
                         TextEditor(text: $skill.instructions)
                             .frame(minHeight: 160)
                             .scrollContentBackground(.hidden)
@@ -476,7 +564,7 @@ struct AISkillEditView: View {
                         ai.upsertSkill(skill)
                         dismiss()
                     }
-                    .disabled(skill.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!AISkill.isValidName(skill.name))
                 }
             }
         }
