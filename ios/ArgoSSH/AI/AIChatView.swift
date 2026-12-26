@@ -21,6 +21,8 @@ final class AIChatEngine: ObservableObject {
         let toolName: String
         let command: String
         let serverName: String
+        /// 破坏性命令标红原因；非空时确认弹窗红色警告 + 二次确认
+        var destructiveWarnings: [String] = []
     }
 
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
@@ -98,7 +100,8 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func askConfirm(tool: String, command: String, server: ServerProfile) async -> Bool {
-        pendingCommand = PendingCommand(toolName: tool, command: command, serverName: server.displayName)
+        pendingCommand = PendingCommand(toolName: tool, command: command, serverName: server.displayName,
+                                        destructiveWarnings: AIDestructiveGuard.warnings(for: command))
         return await withCheckedContinuation { confirmContinuation = $0 }
     }
 
@@ -165,8 +168,14 @@ final class AIChatEngine: ObservableObject {
                 conversation.messages.append(AIMessage(role: .assistant, content: ""))
                 do {
                     let toolsEnabled = AIPlanGuard.toolsEnabled(planMode: planMode, hasServer: server != nil)
+                    let historyForModel = conversation.messages.dropLast().map { message -> AIMessage in
+                        guard message.role == .tool else { return message }
+                        var copy = message
+                        copy.content = AISecretRedactor.redacted(message.content)
+                        return copy
+                    }
                     for try await event in client.streamChat(system: system,
-                                                             history: Array(conversation.messages.dropLast()),
+                                                             history: historyForModel,
                                                              toolsEnabled: toolsEnabled,
                                                              browserEnabled: ai.settings.browserSkillEnabled && !planMode) {
                         switch event {
@@ -243,7 +252,7 @@ final class AIChatEngine: ObservableObject {
                     let command = call.name == "browser_open" ? call.url : call.command
                     conversation.messages.append(AIMessage(
                         role: .tool, content: result, toolName: call.name,
-                        toolCommand: command.isEmpty ? nil : command,
+                        toolCommand: command.isEmpty ? nil : AISecretRedactor.redacted(command),
                         toolDurationSeconds: Date().timeIntervalSince(started),
                         toolSucceeded: !AIToolCardLogic.isFailureResult(result)))
                     ai.upsertConversation(conversation)
@@ -260,29 +269,25 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func buildSystemPrompt(ai: AIStore, server: ServerProfile?, extra: String?) -> String {
-        var parts = [ai.settings.systemPrompt,
-                     "回复语言：\(ai.settings.replyLanguage)。"]
-        if planMode {
-            parts.append("当前是计划模式：只给出分析与执行计划，不要调用工具，不要真的执行命令。")
-        }
-        if ai.settings.browserSkillEnabled && !planMode {
-            parts.append("浏览器技能已启用：需要查看网页时用 browser_open 工具打开 URL。")
-        }
-        if planMode {
-            // 上面已说明计划模式
-        } else if let server {
-            parts.append("目标服务器：\(server.displayName)（\(server.username)@\(server.host):\(server.port)）。需要查看或操作服务器时用 inspect_server（只读巡检）/ execute_script（执行命令）工具。")
-        } else {
-            parts.append("当前没有选目标服务器，只能纯聊天，不能执行服务器命令。")
-        }
-        for skill in ai.enabledSkills {
-            parts.append("技能「\(skill.name)」：\(skill.description)\n\(skill.instructions)")
-        }
-        if let extra { parts.append(extra) }
-        return parts.joined(separator: "\n\n")
+        AISystemPromptBuilder.build(
+            userPrompt: ai.settings.systemPrompt,
+            replyLanguage: ai.settings.replyLanguage,
+            planMode: planMode,
+            browserEnabled: ai.settings.browserSkillEnabled,
+            serverName: server?.displayName,
+            skills: ai.enabledSkills,
+            extra: extra)
     }
 
+    /// 工具结果回喂模型前统一脱敏；存进历史/UI 展示的也是脱敏版。
     private func runTool(_ call: AIToolCall, ai: AIStore, server: ServerProfile?) async -> String {
+        let raw = await runToolRaw(call, ai: ai, server: server)
+        let result = AISecretRedactor.redact(raw)
+        guard result.count > 0 else { return result.text }
+        return result.text + "\n[已脱敏 \(result.count) 处凭据，原文未发送给模型]"
+    }
+
+    private func runToolRaw(_ call: AIToolCall, ai: AIStore, server: ServerProfile?) async -> String {
         // Plan 模式硬边界：即使模型硬发工具调用也直接拒绝，绝不执行
         guard !planMode else { return AIPlanGuard.blockedMessage }
         if call.name == "browser_open" {
@@ -298,7 +303,7 @@ final class AIChatEngine: ObservableObject {
         if call.name == "inspect_server", !DangerCommandGuard.isReadOnly(command) {
             return "inspect_server 只允许只读命令，这条不算只读，已拒绝：\(command)。需要改状态请用 execute_script。"
         }
-        if ai.settings.confirmCommands {
+        if ai.settings.confirmCommands || AIDestructiveGuard.isDestructive(command) {
             let approved = await askConfirm(tool: call.name, command: command, server: server)
             guard approved else { return "用户拒绝执行：\(command)" }
         }
@@ -674,54 +679,12 @@ struct AIChatView: View {
         }
         .sheet(item: Binding(get: { engine.pendingCommand },
                              set: { if $0 == nil { engine.resolveConfirm(false) } })) { pending in
-            confirmSheet(pending)
+            AIConfirmSheetView(pending: pending) { approved in
+                engine.resolveConfirm(approved)
+            }
                 .interactiveDismissDisabled(true)
                 .presentationDetents([.medium, .large])
         }
-    }
-
-    /// 命令确认：必须点「执行/拒绝」，点空白/下滑都关不掉，防误触打断思考。
-    private func confirmSheet(_ pending: AIChatEngine.PendingCommand) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("在 \(pending.serverName) 上执行命令？",
-                  systemImage: "terminal")
-                .font(.headline)
-            Text("工具：\(pending.toolName) · 确认前看清完整命令，拒绝不会执行。")
-                .font(.footnote).foregroundStyle(.secondary)
-            ScrollView {
-                Text(pending.command)
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-            }
-            .frame(maxHeight: 320)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(red: 0.07, green: 0.07, blue: 0.12)))
-            HStack(spacing: 8) {
-                AICopyButton(text: pending.command, label: "复制命令")
-                Spacer()
-            }
-            HStack(spacing: 12) {
-                Button(role: .cancel) {
-                    engine.resolveConfirm(false)
-                } label: {
-                    Text("拒绝").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    engine.resolveConfirm(true)
-                } label: {
-                    Text("执行").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(GlassTheme.accent)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(GlassTheme.pagePadding)
-        .glassPage()
     }
 
     private var emptyState: some View {
@@ -1148,5 +1111,93 @@ struct AIServerPickerView: View {
                 }
             }
         }
+    }
+}
+
+
+// MARK: - 命令确认弹窗（完整命令原文；破坏性命令标红 + 二次确认）
+
+struct AIConfirmSheetView: View {
+    var pending: AIChatEngine.PendingCommand
+    var onResolve: (Bool) -> Void
+    /// 破坏性命令第一下「执行」只进入待确认态，第二下红色按钮才真执行，防误触。
+    @State private var armed = false
+
+    private var isDestructive: Bool { !pending.destructiveWarnings.isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(isDestructive ? "破坏性命令，确认在 \(pending.serverName) 上执行？"
+                                : "在 \(pending.serverName) 上执行命令？",
+                  systemImage: isDestructive ? "exclamationmark.triangle.fill" : "terminal")
+                .font(.headline)
+                .foregroundStyle(isDestructive ? .red : .primary)
+            Text("工具：\(pending.toolName) · 确认前看清完整命令，拒绝不会执行。")
+                .font(.footnote).foregroundStyle(.secondary)
+            if isDestructive {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(pending.destructiveWarnings, id: \.self) { warning in
+                        Label(warning, systemImage: "exclamationmark.octagon.fill")
+                            .font(.footnote.bold())
+                            .foregroundStyle(.red)
+                    }
+                    Text("这类操作可能删数据、停服务或断网，且通常不可恢复。需要点两次执行才会真的运行。")
+                        .font(.footnote)
+                        .foregroundStyle(.red.opacity(0.85))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.red.opacity(0.12)))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.red.opacity(0.55), lineWidth: 1))
+            }
+            ScrollView {
+                Text(pending.command)
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .frame(maxHeight: 320)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(red: 0.07, green: 0.07, blue: 0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(isDestructive ? Color.red.opacity(0.7) : Color.clear, lineWidth: 1.5))
+            HStack(spacing: 8) {
+                AICopyButton(text: pending.command, label: "复制命令")
+                Spacer()
+            }
+            HStack(spacing: 12) {
+                Button(role: .cancel) {
+                    onResolve(false)
+                } label: {
+                    Text("拒绝").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                if isDestructive && !armed {
+                    Button {
+                        armed = true
+                    } label: {
+                        Text("我看清了，继续").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.orange)
+                } else {
+                    Button(role: isDestructive ? .destructive : nil) {
+                        onResolve(true)
+                    } label: {
+                        Text(isDestructive ? "再次确认，执行破坏性命令" : "执行")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(isDestructive ? .red : GlassTheme.accent)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(GlassTheme.pagePadding)
+        .glassPage()
     }
 }

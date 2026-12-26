@@ -59,7 +59,7 @@ struct AIClient {
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let ua = settings.userAgentMode == "自定义" ? settings.customUserAgent.trimmingCharacters(in: .whitespaces) : ""
-        req.setValue(ua.isEmpty ? "ArgoSSH/1.1.31 (iOS)" : ua, forHTTPHeaderField: "User-Agent")
+        req.setValue(ua.isEmpty ? "ArgoSSH/1.1.32 (iOS)" : ua, forHTTPHeaderField: "User-Agent")
         if provider.protocolKind == .anthropicMessages {
             req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
