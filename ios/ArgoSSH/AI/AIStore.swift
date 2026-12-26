@@ -32,13 +32,16 @@ final class AIStore: ObservableObject {
         set { KeychainStore.saveAICredential(newValue, account: "socks5.password") }
     }
 
-    func upsertProvider(_ provider: AIProviderConfig) {
-        if let i = providers.firstIndex(where: { $0.id == provider.id }) {
-            providers[i] = provider
+    /// activate=true（新增服务商时）保存后自动设为使用中，不用再去列表里点一次。
+    func upsertProvider(_ provider: AIProviderConfig, activate: Bool = false) {
+        var cleaned = provider
+        cleaned.models = AIModelList.dedup(provider.models)
+        if let i = providers.firstIndex(where: { $0.id == cleaned.id }) {
+            providers[i] = cleaned
         } else {
-            providers.append(provider)
+            providers.append(cleaned)
         }
-        if activeProviderID == nil { activeProviderID = provider.id }
+        if activate || activeProviderID == nil { activeProviderID = cleaned.id }
         save()
     }
 
@@ -58,6 +61,16 @@ final class AIStore: ObservableObject {
     }
 
     func upsertConversation(_ conversation: AIConversation) {
+        // 空会话 / 只有本地命令提示的会话不入库（新聊天没发消息不进历史，
+        // /clear 后也从历史移除；引擎内存里仍保留，下一条消息会重新入库）
+        if conversation.messages.allSatisfy(\.isLocalOnly) {
+            if conversations.contains(where: { $0.id == conversation.id }) {
+                conversations.removeAll { $0.id == conversation.id }
+                openChatIDs.removeAll { $0 == conversation.id }
+                save()
+            }
+            return
+        }
         var c = conversation
         c.updatedAt = Date()
         if c.title == "新聊天", let first = c.messages.first(where: { $0.role == .user }) {
@@ -109,13 +122,48 @@ final class AIStore: ObservableObject {
         openChatIDs.compactMap { id in conversations.first { $0.id == id } }
     }
 
-    func upsertSkill(_ skill: AISkill) {
-        if let i = skills.firstIndex(where: { $0.id == skill.id }) {
-            skills[i] = skill
+    /// 保存技能：重名/空字段拒绝落库，返回错误文案（nil=已保存）。
+    @discardableResult
+    func upsertSkill(_ skill: AISkill) -> String? {
+        if let error = AISkill.validationError(
+            name: skill.name, description: skill.description,
+            instructions: skill.instructions, existing: skills,
+            excludingID: skill.id) {
+            return error
+        }
+        var cleaned = skill
+        cleaned.name = skill.name.trimmingCharacters(in: .whitespaces)
+        if let i = skills.firstIndex(where: { $0.id == cleaned.id }) {
+            skills[i] = cleaned
         } else {
-            skills.append(skill)
+            skills.append(cleaned)
         }
         save()
+        return nil
+    }
+
+    /// create_skill 工具落库：同名自建技能更新，内置技能不许覆盖，重名校验同上。
+    /// 返回给模型看的结果文案。
+    func createSkillFromTool(name: String, description: String,
+                             instructions: String, knownSecrets: [String] = []) -> String {
+        let cleanName = name.trimmingCharacters(in: .whitespaces)
+        let cleanDesc = AISecretRedactor.redacted(description, knownSecrets: knownSecrets)
+        let cleanInstr = AISecretRedactor.redacted(instructions, knownSecrets: knownSecrets)
+        if let existing = skills.first(where: { $0.name.lowercased() == cleanName.lowercased() }) {
+            if existing.isBuiltIn {
+                return "「\(cleanName)」是内置技能，不能覆盖，换个名称。"
+            }
+            var updated = existing
+            updated.description = cleanDesc
+            updated.instructions = cleanInstr
+            updated.isEnabled = true
+            if let error = upsertSkill(updated) { return "技能没有保存：\(error)" }
+            return "已更新技能「\(cleanName)」并启用，可在「技能」页查看。"
+        }
+        let skill = AISkill(name: cleanName, description: cleanDesc,
+                            instructions: cleanInstr, isBuiltIn: false, isEnabled: true)
+        if let error = upsertSkill(skill) { return "技能没有保存：\(error)" }
+        return "已创建技能「\(cleanName)」并启用，可在「技能」页查看，聊天里用 /skill \(cleanName) 调用。"
     }
 
     func deleteSkill(_ skill: AISkill) {
@@ -130,8 +178,8 @@ final class AIStore: ObservableObject {
 
     /// AI 通过 save_memory 写入：先脱敏再存，凭据不进记忆库；去重、上限 200 条。
     @discardableResult
-    func addMemory(_ content: String) -> Bool {
-        let cleaned = AISecretRedactor.redacted(content)
+    func addMemory(_ content: String, knownSecrets: [String] = []) -> Bool {
+        let cleaned = AISecretRedactor.redacted(content, knownSecrets: knownSecrets)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return false }
         guard !memories.contains(where: { $0.content == cleaned }) else { return true }
@@ -167,7 +215,12 @@ final class AIStore: ObservableObject {
         if let data = defaults.data(forKey: "ai.skills.v1"),
            let decoded = try? JSONDecoder().decode([AISkill].self, from: data), !decoded.isEmpty {
             skills = decoded
-            if !skills.contains(where: { $0.name == AISkill.skillCreator.name }) {
+            if let i = skills.firstIndex(where: { $0.name == AISkill.skillCreator.name }) {
+                var refreshed = AISkill.skillCreator
+                refreshed.id = skills[i].id
+                refreshed.isEnabled = skills[i].isEnabled
+                skills[i] = refreshed
+            } else {
                 skills.insert(.skillCreator, at: 0)
             }
         } else {

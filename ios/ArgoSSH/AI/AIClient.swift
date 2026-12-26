@@ -35,10 +35,22 @@ struct AIClient {
     var settings: AIChatSettings
     var socks5Password: String
 
+    /// SOCKS5 fail-closed：开了代理但主机为空/端口非法就报错，绝不悄悄直连。
+    func validateProxy() throws {
+        guard settings.socks5Enabled else { return }
+        if settings.socks5Host.trimmingCharacters(in: .whitespaces).isEmpty {
+            throw AIClientError(message: "SOCKS5 代理已开启但主机为空，已阻止请求（不会改走直连）。到聊天设置填代理主机，或关掉 SOCKS5。")
+        }
+        guard (1...65535).contains(settings.socks5Port) else {
+            throw AIClientError(message: "SOCKS5 端口 \(settings.socks5Port) 不合法（要 1–65535），已阻止请求（不会改走直连）。")
+        }
+    }
+
     private func makeSession() -> URLSession {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
-        if settings.socks5Enabled, !settings.socks5Host.isEmpty {
+        if settings.socks5Enabled {
+            // 调用方已 validateProxy()：主机为空时根本走不到这里，不会直连
             var proxy: [String: Any] = [
                 kCFProxyTypeKey as String: kCFProxyTypeSOCKS as String,
                 kCFStreamPropertySOCKSProxyHost as String: settings.socks5Host,
@@ -72,6 +84,7 @@ struct AIClient {
     // MARK: - 模型列表同步 / 测试连接
 
     func fetchModels() async throws -> [String] {
+        try validateProxy()
         if provider.kind.isOAuth {
             throw AIClientError(message: "OpenAI (OAuth) 暂未接入：需要 ChatGPT 账号 OAuth 授权流程，目前不可用，请改用 API Key 服务商。")
         }
@@ -84,12 +97,49 @@ struct AIClient {
               let list = obj["data"] as? [[String: Any]] else {
             throw AIClientError(message: "模型列表格式不对，确认 Base URL 是 OpenAI 兼容接口。")
         }
-        return list.compactMap { $0["id"] as? String }.sorted()
+        return AIModelList.dedup(list.compactMap { $0["id"] as? String }.sorted())
     }
 
+    /// 真测：先拉模型列表，再用当前选中模型发一条最小聊天请求（1 token），两项分开报。
+    /// 只拉到列表不算聊天可用（Key 权限/模型名/协议对不上都会在聊天这步暴露）。
     func testConnection() async throws -> String {
         let models = try await fetchModels()
-        return "连接成功，同步到 \(models.count) 个模型。"
+        let listLine = "模型列表：✓ 拉到 \(models.count) 个"
+        let model = provider.selectedModel.trimmingCharacters(in: .whitespaces)
+        guard !model.isEmpty else {
+            return listLine + "\n聊天接口：未测（还没选模型，选一个再测）"
+        }
+        do {
+            try await minimalChatProbe(model: model)
+            return listLine + "\n聊天接口：✓ 模型 \(model) 最小请求成功"
+        } catch {
+            throw AIClientError(message: listLine
+                + "\n聊天接口：✗ 模型 \(model) 最小请求失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func minimalChatProbe(model: String) async throws {
+        try validateProxy()
+        let path = provider.protocolKind.chatEndpointPath
+        guard let url = provider.endpoint(path) else {
+            throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
+        }
+        var body: [String: Any]
+        switch provider.protocolKind {
+        case .anthropicMessages:
+            body = ["model": model, "max_tokens": 1,
+                    "messages": [["role": "user", "content": "ping"]]]
+        case .openAIResponses:
+            body = ["model": model, "max_output_tokens": 16, "input": "ping"]
+        case .openAIChat:
+            body = ["model": model, "max_tokens": 1,
+                    "messages": [["role": "user", "content": "ping"]]]
+        }
+        var req = makeRequest(url: url)
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.timeoutInterval = 30
+        let (data, response) = try await makeSession().data(for: req)
+        try checkHTTP(response, data: data)
     }
 
     private func checkHTTP(_ response: URLResponse, data: Data) throws {
@@ -103,23 +153,27 @@ struct AIClient {
     // MARK: - 流式聊天
 
     /// history 为完整消息（含 tool 结果）；toolsEnabled 时带上服务器工具定义。
-    func streamChat(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool = false, memoryEnabled: Bool = false)
+    func streamChat(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool = false, memoryEnabled: Bool = false, skillCreatorEnabled: Bool = false)
         -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    if provider.kind.isOAuth {
+                        throw AIClientError(message: "OpenAI (OAuth) 暂未接入：需要 ChatGPT 账号 OAuth 授权流程，目前不可用，请改用 API Key 服务商。")
+                    }
+                    try validateProxy()
                     switch provider.protocolKind {
                     case .anthropicMessages:
                         try await streamAnthropic(system: system, history: history,
-                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled,
+                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled,
                                                   into: continuation)
                     case .openAIResponses:
                         try await streamResponses(system: system, history: history,
-                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled,
+                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled,
                                                   into: continuation)
                     case .openAIChat:
                         try await streamOpenAI(system: system, history: history,
-                                               toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled,
+                                               toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled,
                                                into: continuation)
                     }
                     continuation.yield(.finished)
@@ -132,65 +186,163 @@ struct AIClient {
         }
     }
 
-    private static let toolDefinitionsOpenAI: [[String: Any]] = [
-        ["type": "function", "function": [
-            "name": "inspect_server",
-            "description": "在目标服务器上执行只读巡检命令（df/free/ps/systemctl status/docker ps 等），不改变系统状态。",
-            "parameters": ["type": "object",
-                           "properties": ["command": ["type": "string", "description": "只读 shell 命令"]],
-                           "required": ["command"]],
-        ]],
-        ["type": "function", "function": [
-            "name": "execute_script",
-            "description": "在目标服务器上执行 shell 命令。会改变系统状态的操作用这个；执行前可能需要用户确认，危险命令会被拦截。",
-            "parameters": ["type": "object",
-                           "properties": ["command": ["type": "string", "description": "要执行的 shell 命令"]],
-                           "required": ["command"]],
-        ]],
-    ]
+    // 工具定义只在一处拼（每种协议一个 builder），同名工具绝不重复 append。
+    static func openAITools(toolsEnabled: Bool, browserEnabled: Bool,
+                            memoryEnabled: Bool, skillCreatorEnabled: Bool) -> [[String: Any]] {
+        var tools: [[String: Any]] = []
+        if toolsEnabled {
+            tools.append(["type": "function", "function": [
+                "name": "inspect_server",
+                "description": "在目标服务器上执行只读巡检命令（df/free/ps/systemctl status/docker ps 等），不改变系统状态。",
+                "parameters": ["type": "object",
+                               "properties": ["command": ["type": "string", "description": "只读 shell 命令"]],
+                               "required": ["command"]],
+            ]])
+            tools.append(["type": "function", "function": [
+                "name": "execute_script",
+                "description": "在目标服务器上执行 shell 命令。会改变系统状态的操作用这个；执行前可能需要用户确认，危险命令会被拦截。",
+                "parameters": ["type": "object",
+                               "properties": ["command": ["type": "string", "description": "要执行的 shell 命令"]],
+                               "required": ["command"]],
+            ]])
+        }
+        if browserEnabled {
+            tools.append(["type": "function", "function": [
+                "name": "browser_open",
+                "description": "打开网页并读取渲染后文本（内置浏览器加载页面、运行 JavaScript 后取正文；不能点击/填表/截图）。",
+                "parameters": ["type": "object",
+                               "properties": ["url": ["type": "string", "description": "要打开的完整 URL"]],
+                               "required": ["url"]],
+            ]])
+        }
+        if memoryEnabled {
+            tools.append(["type": "function", "function": [
+                "name": "save_memory",
+                "description": "把一条值得长期记住的事实写入记忆库（用户偏好、服务器情况、约定等）。不要写入密码/token/UUID 等凭据。",
+                "parameters": ["type": "object",
+                               "properties": ["content": ["type": "string", "description": "要记住的内容，一句话"]],
+                               "required": ["content"]],
+            ]])
+        }
+        if skillCreatorEnabled {
+            tools.append(["type": "function", "function": [
+                "name": "create_skill",
+                "description": "把新建/改进的技能直接落库（同名自建技能更新，内置技能不能覆盖）。先向用户确认名称、描述、指令再调用；指令里不要写凭据。",
+                "parameters": ["type": "object",
+                               "properties": [
+                                   "name": ["type": "string", "description": "小写字母、数字、连字符，如 deploy-check"],
+                                   "description": ["type": "string", "description": "一句话描述用途和触发时机"],
+                                   "instructions": ["type": "string", "description": "完整指令文本"]],
+                               "required": ["name", "description", "instructions"]],
+            ]])
+        }
+        return tools
+    }
 
-    private static let browserToolOpenAI: [String: Any] = ["type": "function", "function": [
-        "name": "browser_open",
-        "description": "打开一个网页 URL 并返回页面文本摘要（内置浏览器）。",
-        "parameters": ["type": "object",
-                       "properties": ["url": ["type": "string", "description": "要打开的完整 URL"]],
-                       "required": ["url"]],
-    ]]
-    private static let memoryToolOpenAI: [String: Any] = ["type": "function", "function": [
-        "name": "save_memory",
-        "description": "把一条值得长期记住的事实写入记忆库（用户偏好、服务器情况、约定等）。不要写入密码/token/UUID 等凭据。",
-        "parameters": ["type": "object",
-                       "properties": ["content": ["type": "string", "description": "要记住的内容，一句话"]],
-                       "required": ["content"]],
-    ]]
-    private static let memoryToolAnthropic: [String: Any] = [
-        "name": "save_memory",
-        "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
-        "input_schema": ["type": "object",
-                         "properties": ["content": ["type": "string"]],
-                         "required": ["content"]]]
+    static func anthropicTools(toolsEnabled: Bool, browserEnabled: Bool,
+                               memoryEnabled: Bool, skillCreatorEnabled: Bool) -> [[String: Any]] {
+        var tools: [[String: Any]] = []
+        if toolsEnabled {
+            tools.append(["name": "inspect_server",
+                          "description": "在目标服务器上执行只读巡检命令，不改变系统状态。",
+                          "input_schema": ["type": "object",
+                                           "properties": ["command": ["type": "string"]],
+                                           "required": ["command"]]])
+            tools.append(["name": "execute_script",
+                          "description": "在目标服务器上执行 shell 命令，执行前可能需要用户确认，危险命令会被拦截。",
+                          "input_schema": ["type": "object",
+                                           "properties": ["command": ["type": "string"]],
+                                           "required": ["command"]]])
+        }
+        if browserEnabled {
+            tools.append(["name": "browser_open",
+                          "description": "打开网页并读取渲染后文本（内置浏览器加载页面、运行 JavaScript 后取正文；不能点击/填表/截图）。",
+                          "input_schema": ["type": "object",
+                                           "properties": ["url": ["type": "string"]],
+                                           "required": ["url"]]])
+        }
+        if memoryEnabled {
+            tools.append(["name": "save_memory",
+                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
+                          "input_schema": ["type": "object",
+                                           "properties": ["content": ["type": "string"]],
+                                           "required": ["content"]]])
+        }
+        if skillCreatorEnabled {
+            tools.append(["name": "create_skill",
+                          "description": "把新建/改进的技能直接落库（同名自建技能更新，内置技能不能覆盖）。先向用户确认再调用；指令里不要写凭据。",
+                          "input_schema": ["type": "object",
+                                           "properties": ["name": ["type": "string"],
+                                                          "description": ["type": "string"],
+                                                          "instructions": ["type": "string"]],
+                                           "required": ["name", "description", "instructions"]]])
+        }
+        return tools
+    }
 
-    private static let browserToolAnthropic: [String: Any] = [
-        "name": "browser_open",
-        "description": "打开一个网页 URL 并返回页面文本摘要（内置浏览器）。",
-        "input_schema": ["type": "object",
-                         "properties": ["url": ["type": "string"]],
-                         "required": ["url"]]]
+    static func responsesTools(toolsEnabled: Bool, browserEnabled: Bool,
+                               memoryEnabled: Bool, skillCreatorEnabled: Bool) -> [[String: Any]] {
+        var tools: [[String: Any]] = []
+        if toolsEnabled {
+            tools.append(["type": "function", "name": "inspect_server",
+                          "description": "在目标服务器上执行只读巡检命令，不改变系统状态。",
+                          "parameters": ["type": "object",
+                                         "properties": ["command": ["type": "string"]],
+                                         "required": ["command"]]])
+            tools.append(["type": "function", "name": "execute_script",
+                          "description": "在目标服务器上执行 shell 命令，执行前可能需要用户确认，危险命令会被拦截。",
+                          "parameters": ["type": "object",
+                                         "properties": ["command": ["type": "string"]],
+                                         "required": ["command"]]])
+        }
+        if browserEnabled {
+            tools.append(["type": "function", "name": "browser_open",
+                          "description": "打开网页并读取渲染后文本（内置浏览器加载页面、运行 JavaScript 后取正文；不能点击/填表/截图）。",
+                          "parameters": ["type": "object",
+                                         "properties": ["url": ["type": "string"]],
+                                         "required": ["url"]]])
+        }
+        if memoryEnabled {
+            tools.append(["type": "function", "name": "save_memory",
+                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
+                          "parameters": ["type": "object",
+                                         "properties": ["content": ["type": "string"]],
+                                         "required": ["content"]]])
+        }
+        if skillCreatorEnabled {
+            tools.append(["type": "function", "name": "create_skill",
+                          "description": "把新建/改进的技能直接落库（同名自建技能更新，内置技能不能覆盖）。先向用户确认再调用；指令里不要写凭据。",
+                          "parameters": ["type": "object",
+                                         "properties": ["name": ["type": "string"],
+                                                        "description": ["type": "string"],
+                                                        "instructions": ["type": "string"]],
+                                         "required": ["name", "description", "instructions"]]])
+        }
+        return tools
+    }
 
-    private static let toolDefinitionsAnthropic: [[String: Any]] = [
-        ["name": "inspect_server",
-         "description": "在目标服务器上执行只读巡检命令，不改变系统状态。",
-         "input_schema": ["type": "object",
-                          "properties": ["command": ["type": "string"]],
-                          "required": ["command"]]],
-        ["name": "execute_script",
-         "description": "在目标服务器上执行 shell 命令，执行前可能需要用户确认，危险命令会被拦截。",
-         "input_schema": ["type": "object",
-                          "properties": ["command": ["type": "string"]],
-                          "required": ["command"]]],
-    ]
+    /// 当前组合下会发给模型的工具名（单测查重复用）。
+    static func toolNames(protocolKind: AIProtocolKind, toolsEnabled: Bool,
+                          browserEnabled: Bool, memoryEnabled: Bool,
+                          skillCreatorEnabled: Bool) -> [String] {
+        let tools: [[String: Any]]
+        switch protocolKind {
+        case .openAIChat:
+            tools = openAITools(toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled)
+            return tools.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+        case .anthropicMessages:
+            tools = anthropicTools(toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                   memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled)
+            return tools.compactMap { $0["name"] as? String }
+        case .openAIResponses:
+            tools = responsesTools(toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                   memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled)
+            return tools.compactMap { $0["name"] as? String }
+        }
+    }
 
-    /// 用户消息文本（含文件附件文本注入）。
+    /// 用户消息文本（含文件附件文本注入）：发给模型前脱敏（已知凭据精确打码 + 通用规则）。
     private func userText(_ m: AIMessage) -> String {
         var text = m.content
         for att in m.attachments {
@@ -200,7 +352,7 @@ struct AIClient {
                 text += "\n\n[附件 \(att.name)：\(note)]"
             }
         }
-        return text
+        return AISecretRedactor.redacted(text, knownSecrets: [apiKey, socks5Password])
     }
 
     private func openAIContent(_ m: AIMessage) -> Any {
@@ -214,7 +366,7 @@ struct AIClient {
         return parts
     }
 
-    private func streamOpenAI(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool,
+    private func streamOpenAI(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool, skillCreatorEnabled: Bool,
                               into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("chat/completions") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -239,16 +391,8 @@ struct AIClient {
         if let effort = settings.reasoningEffort.apiValue {
             body["reasoning_effort"] = effort
         }
-        var tools: [[String: Any]] = toolsEnabled ? Self.toolDefinitionsOpenAI : []
-        if browserEnabled { tools.append(Self.browserToolOpenAI) }
-        if memoryEnabled { tools.append(Self.memoryToolOpenAI) }
-        if memoryEnabled {
-            tools.append(["type": "function", "name": "save_memory",
-                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
-                          "parameters": ["type": "object",
-                                         "properties": ["content": ["type": "string"]],
-                                         "required": ["content"]]])
-        }
+        let tools = Self.openAITools(toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                     memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled)
         if !tools.isEmpty { body["tools"] = tools }
 
         var req = makeRequest(url: url)
@@ -261,17 +405,21 @@ struct AIClient {
         }
 
         var toolAccum: [Int: AIToolCall] = [:]
+        var sawStreamEnd = false
         for try await line in bytes.lines {
             guard line.hasPrefix("data:") else { continue }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
+            if payload == "[DONE]" { sawStreamEnd = true; break }
             guard let data = payload.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             if let usage = obj["usage"] as? [String: Any] {
                 continuation.yield(.usage(parseOpenAIUsage(usage)))
             }
-            guard let choices = obj["choices"] as? [[String: Any]],
-                  let delta = choices.first?["delta"] as? [String: Any] else { continue }
+            guard let choices = obj["choices"] as? [[String: Any]] else { continue }
+            if let finish = choices.first?["finish_reason"] as? String, !finish.isEmpty {
+                sawStreamEnd = true
+            }
+            guard let delta = choices.first?["delta"] as? [String: Any] else { continue }
             if let text = delta["content"] as? String, !text.isEmpty {
                 continuation.yield(.textDelta(text))
             }
@@ -295,6 +443,8 @@ struct AIClient {
                 }
             }
         }
+        // 没收到 [DONE]/finish_reason 就断开 = 截断，按网络错误处理（可重试，不当正常结束）
+        guard sawStreamEnd else { throw URLError(.networkConnectionLost) }
         let calls = toolAccum.sorted { $0.key < $1.key }.map(\.value).filter { !$0.name.isEmpty }
         if !calls.isEmpty { continuation.yield(.toolCalls(calls)) }
     }
@@ -312,7 +462,7 @@ struct AIClient {
         return u
     }
 
-    private func streamAnthropic(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool,
+    private func streamAnthropic(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool, skillCreatorEnabled: Bool,
                                  into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("messages") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -355,16 +505,8 @@ struct AIClient {
         } else if settings.temperatureEnabled {
             body["temperature"] = settings.temperature
         }
-        var tools: [[String: Any]] = toolsEnabled ? Self.toolDefinitionsAnthropic : []
-        if browserEnabled { tools.append(Self.browserToolAnthropic) }
-        if memoryEnabled { tools.append(Self.memoryToolAnthropic) }
-        if memoryEnabled {
-            tools.append(["type": "function", "name": "save_memory",
-                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
-                          "parameters": ["type": "object",
-                                         "properties": ["content": ["type": "string"]],
-                                         "required": ["content"]]])
-        }
+        let tools = Self.anthropicTools(toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                        memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled)
         if !tools.isEmpty { body["tools"] = tools }
 
         var req = makeRequest(url: url)
@@ -377,6 +519,7 @@ struct AIClient {
         }
 
         var usage = TokenUsage()
+        var sawStreamEnd = false
         var toolAccum: [Int: AIToolCall] = [:]
         for try await line in bytes.lines {
             guard line.hasPrefix("data:") else { continue }
@@ -385,11 +528,17 @@ struct AIClient {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
             switch type {
+            case "message_stop":
+                sawStreamEnd = true
             case "message_start":
                 if let msg = obj["message"] as? [String: Any],
                    let u = msg["usage"] as? [String: Any] {
-                    usage.inputTokens = u["input_tokens"] as? Int ?? 0
-                    usage.cachedInputTokens = u["cache_read_input_tokens"] as? Int ?? 0
+                    // Anthropic 口径：input_tokens 不含缓存，真实输入 = input + cache_read + cache_creation
+                    let cacheRead = u["cache_read_input_tokens"] as? Int ?? 0
+                    let cacheCreation = u["cache_creation_input_tokens"] as? Int ?? 0
+                    usage.inputTokens = (u["input_tokens"] as? Int ?? 0) + cacheRead + cacheCreation
+                    usage.cachedInputTokens = cacheRead
+                    usage.cacheCreationTokens = cacheCreation
                 }
             case "content_block_start":
                 if let block = obj["content_block"] as? [String: Any],
@@ -422,6 +571,7 @@ struct AIClient {
                 break
             }
         }
+        guard sawStreamEnd else { throw URLError(.networkConnectionLost) }
         if usage.totalTokens > 0 { continuation.yield(.usage(usage)) }
         let calls = toolAccum.sorted { $0.key < $1.key }.map(\.value).filter { !$0.name.isEmpty }
         if !calls.isEmpty { continuation.yield(.toolCalls(calls)) }
@@ -429,7 +579,7 @@ struct AIClient {
 
     // MARK: - OpenAI Responses 协议（真流式）
 
-    private func streamResponses(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool,
+    private func streamResponses(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool, skillCreatorEnabled: Bool,
                                  into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("responses") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -468,35 +618,8 @@ struct AIClient {
         if let effort = settings.reasoningEffort.apiValue {
             body["reasoning"] = ["effort": effort]
         }
-        var tools: [[String: Any]] = []
-        if toolsEnabled {
-            tools += [
-                ["type": "function", "name": "inspect_server",
-                 "description": "在目标服务器上执行只读巡检命令，不改变系统状态。",
-                 "parameters": ["type": "object",
-                                "properties": ["command": ["type": "string"]],
-                                "required": ["command"]]],
-                ["type": "function", "name": "execute_script",
-                 "description": "在目标服务器上执行 shell 命令，执行前可能需要用户确认，危险命令会被拦截。",
-                 "parameters": ["type": "object",
-                                "properties": ["command": ["type": "string"]],
-                                "required": ["command"]]],
-            ]
-        }
-        if browserEnabled {
-            tools.append(["type": "function", "name": "browser_open",
-                          "description": "打开一个网页 URL 并返回页面文本摘要（内置浏览器）。",
-                          "parameters": ["type": "object",
-                                         "properties": ["url": ["type": "string"]],
-                                         "required": ["url"]]])
-        }
-        if memoryEnabled {
-            tools.append(["type": "function", "name": "save_memory",
-                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
-                          "parameters": ["type": "object",
-                                         "properties": ["content": ["type": "string"]],
-                                         "required": ["content"]]])
-        }
+        let tools = Self.responsesTools(toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                        memoryEnabled: memoryEnabled, skillCreatorEnabled: skillCreatorEnabled)
         if !tools.isEmpty { body["tools"] = tools }
 
         var req = makeRequest(url: url)
@@ -510,10 +633,11 @@ struct AIClient {
 
         var toolAccum: [String: AIToolCall] = [:]   // item_id -> call
         var toolOrder: [String] = []
+        var sawStreamEnd = false
         for try await line in bytes.lines {
             guard line.hasPrefix("data:") else { continue }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
+            if payload == "[DONE]" { sawStreamEnd = true; break }
             guard let data = payload.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
@@ -546,6 +670,7 @@ struct AIClient {
                     toolAccum[itemID]?.argumentsJSON = args
                 }
             case "response.completed", "response.incomplete":
+                sawStreamEnd = true
                 if let resp = obj["response"] as? [String: Any],
                    let usage = resp["usage"] as? [String: Any] {
                     continuation.yield(.usage(parseResponsesUsage(usage)))
@@ -559,6 +684,7 @@ struct AIClient {
                 break
             }
         }
+        guard sawStreamEnd else { throw URLError(.networkConnectionLost) }
         let calls = toolOrder.compactMap { toolAccum[$0] }.filter { !$0.name.isEmpty }
         if !calls.isEmpty { continuation.yield(.toolCalls(calls)) }
     }

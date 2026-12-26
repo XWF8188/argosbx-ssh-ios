@@ -269,6 +269,8 @@ struct AIMessage: Identifiable, Codable, Equatable {
     var toolDurationSeconds: Double? = nil
     /// 工具消息：是否成功（绿色勾 / 红色叉）
     var toolSucceeded: Bool? = nil
+    /// 本地命令消息（/help、/usage 等 App 自己生成的提示）：只展示，不进模型历史
+    var isLocalOnly: Bool = false
 }
 
 extension AIMessage {
@@ -284,6 +286,7 @@ extension AIMessage {
         toolCommand = try c.decodeIfPresent(String.self, forKey: .toolCommand)
         toolDurationSeconds = try c.decodeIfPresent(Double.self, forKey: .toolDurationSeconds)
         toolSucceeded = try c.decodeIfPresent(Bool.self, forKey: .toolSucceeded)
+        isLocalOnly = try c.decodeIfPresent(Bool.self, forKey: .isLocalOnly) ?? false
     }
 }
 
@@ -297,17 +300,26 @@ struct TokenUsage: Codable, Equatable {
     var inputTokens: Int = 0
     var outputTokens: Int = 0
     var cachedInputTokens: Int = 0
+    /// Anthropic 缓存写入 token（cache_creation_input_tokens）；已计入 inputTokens，仅作明细
+    var cacheCreationTokens: Int = 0
     var requestCount: Int = 0
     var totalTokens: Int { inputTokens + outputTokens }
     mutating func add(_ other: TokenUsage) {
         inputTokens += other.inputTokens
         outputTokens += other.outputTokens
         cachedInputTokens += other.cachedInputTokens
+        cacheCreationTokens += other.cacheCreationTokens
         requestCount += max(other.requestCount, 1)
     }
     static func format(_ n: Int) -> String {
         if n >= 1000 { return String(format: "%.1fK", Double(n) / 1000) }
         return "\(n)"
+    }
+    /// 精确数字（千分位），用量详情用，不用 K 缩写糊弄
+    static func exact(_ n: Int) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f.string(from: NSNumber(value: n)) ?? "\(n)"
     }
 }
 
@@ -379,15 +391,20 @@ enum AIMemoryLogic {
 enum AICompactLogic {
     static let summaryInstruction = "把下面这段对话历史压缩成一份简洁完整的摘要，保留：用户目标、已确认的事实与结论、服务器与协议等关键信息（凭据已脱敏，保持脱敏）、已执行的操作与结果、未解决的问题和下一步。只输出摘要本身，不要寒暄。"
 
-    /// 拼给模型的对话原文（工具输出脱敏、思考不带、附件只留名称）。
-    static func transcript(messages: [AIMessage], maxCharacters: Int = 80_000) -> String {
+    /// 拼给模型的对话原文（全角色先脱敏含已知凭据、思考不带、附件只留名称、本地命令消息不带）。
+    static func transcript(messages: [AIMessage], maxCharacters: Int = 80_000,
+                           knownSecrets: [String] = []) -> String {
         let lines = messages.compactMap { m -> String? in
-            let body = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !body.isEmpty else { return nil }
+            guard !m.isLocalOnly else { return nil }
+            let rawBody = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawBody.isEmpty else { return nil }
+            let body = AISecretRedactor.redacted(rawBody, knownSecrets: knownSecrets)
             switch m.role {
-            case .user: return "用户：\(body)"
+            case .user:
+                let names = m.attachments.map(\.name).joined(separator: "、")
+                return "用户：\(body)" + (names.isEmpty ? "" : "\n[附件：\(names)，内容不带入摘要]")
             case .assistant: return "助手：\(body)"
-            case .tool: return "工具\(m.toolName.map { "（\($0)）" } ?? "")输出：\(AISecretRedactor.redacted(body))"
+            case .tool: return "工具\(m.toolName.map { "（\($0)）" } ?? "")输出：\(body)"
             case .system: return nil
             }
         }
@@ -421,10 +438,29 @@ struct AISkill: Identifiable, Codable, Equatable {
         name.range(of: #"^[a-z0-9]+(-[a-z0-9]+)*$"#, options: .regularExpression) != nil
     }
 
+    /// 保存前校验：重名（不分大小写，排除自身）/空描述/空指令都拒绝。返回错误文案，nil=可保存。
+    static func validationError(name: String, description: String, instructions: String,
+                                existing: [AISkill], excludingID: UUID? = nil) -> String? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        if n.isEmpty { return "技能名称不能为空。" }
+        if !isValidName(n) { return "名称只能用小写字母、数字和连字符，如 deploy-check。" }
+        if existing.contains(where: { $0.id != excludingID
+            && $0.name.lowercased() == n.lowercased() }) {
+            return "已有名为「\(n)」的技能，换个名称（同名不会覆盖）。"
+        }
+        if description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "描述不能为空：说明用途和触发时机。"
+        }
+        if instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "指令不能为空。"
+        }
+        return nil
+    }
+
     static let skillCreator = AISkill(
         name: "skill-creator",
         description: "Create new skills or improve existing ones. Use this skill whenever the user wants to create or edit a skill.",
-        instructions: "当用户想新建或改进技能时：先问清用途与触发场景，再给出技能名称、一句话描述和完整指令文本，确认后提醒用户到「技能」页新建并粘贴。指令要具体、可执行、带边界条件。",
+        instructions: "当用户想新建或改进技能时：先问清用途与触发场景，拟好技能名称（小写字母、数字、连字符）、一句话描述和完整指令文本，向用户确认后调用 create_skill 工具直接落库（同名自建技能会更新，内置技能不能覆盖），不要让用户去「技能」页手动粘贴。指令要具体、可执行、带边界条件；指令里不要写密码/token 等凭据。",
         isBuiltIn: true, isEnabled: true)
 }
 
@@ -449,80 +485,224 @@ enum AISlashCommand: Equatable {
     case plan(Bool?), usage, model, server, skills
     case skill(name: String, rest: String)
     case unknown(String)
+    /// 已知命令但参数非法：报错且不切换任何状态
+    case invalid(String)
 
+    /// 只解析已知命令：/etc/hosts、/usr/bin/x 这类路径和未知 /xxx 都当普通消息，不误判。
     static func parse(_ text: String) -> AISlashCommand? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") else { return nil }
         let parts = trimmed.dropFirst().split(separator: " ", maxSplits: 1).map(String.init)
         let cmd = (parts.first ?? "").lowercased()
-        let rest = parts.count > 1 ? parts[1] : ""
+        let rest = (parts.count > 1 ? parts[1] : "")
+            .trimmingCharacters(in: .whitespaces)
+        func noArg(_ command: AISlashCommand) -> AISlashCommand {
+            rest.isEmpty ? command
+                : .invalid("/\(cmd) 不带参数，你写了「\(rest)」，没有执行。")
+        }
         switch cmd {
-        case "help", "帮助": return .help
-        case "new", "新聊天": return .newChat
-        case "clear", "清空": return .clear
-        case "compact", "压缩": return .compact
+        case "help", "帮助": return noArg(.help)
+        case "new", "新聊天": return noArg(.newChat)
+        case "clear", "清空": return noArg(.clear)
+        case "compact", "压缩": return noArg(.compact)
         case "memory", "记忆":
-            if rest == "on" || rest == "开" { return .memory(true) }
-            if rest == "off" || rest == "关" { return .memory(false) }
-            return .memory(nil)
+            switch rest.lowercased() {
+            case "": return .memory(nil)
+            case "on", "开": return .memory(true)
+            case "off", "关": return .memory(false)
+            default: return .invalid("/memory 参数只能是 on/off（开/关），你写了「\(rest)」，记忆状态没有改变。")
+            }
         case "thinking", "思考":
             switch rest.lowercased() {
+            case "": return .thinking(nil)
             case "off", "关": return .thinking(.off)
+            case "minimal", "最小": return .thinking(.minimal)
             case "low", "低": return .thinking(.low)
+            case "medium", "中": return .thinking(.medium)
             case "high", "高": return .thinking(.high)
+            case "xhigh", "超高": return .thinking(.xhigh)
             case "max", "最大", "最大值": return .thinking(.max)
             case "on", "开": return .thinking(.high)
-            default: return .thinking(nil)
+            default: return .invalid("/thinking 参数只能是 关/低/中/高/超高/最大，你写了「\(rest)」，推理强度没有改变。")
             }
         case "plan", "计划":
-            if rest == "on" || rest == "开" { return .plan(true) }
-            if rest == "off" || rest == "关" { return .plan(false) }
-            return .plan(nil)
-        case "usage", "用量": return .usage
-        case "model", "模型": return .model
-        case "server", "服务器": return .server
-        case "skills", "技能": return .skills
+            switch rest.lowercased() {
+            case "": return .plan(nil)
+            case "on", "开": return .plan(true)
+            case "off", "关": return .plan(false)
+            default: return .invalid("/plan 参数只能是 on/off（开/关），你写了「\(rest)」，计划模式没有改变。")
+            }
+        case "usage", "用量": return noArg(.usage)
+        case "model", "模型": return noArg(.model)
+        case "server", "服务器": return noArg(.server)
+        case "skills", "技能": return noArg(.skills)
         case "skill":
             let sub = rest.split(separator: " ", maxSplits: 1).map(String.init)
-            return .skill(name: sub.first ?? "", rest: sub.count > 1 ? sub[1] : "")
-        default: return .unknown(cmd)
+            guard let name = sub.first, !name.isEmpty else {
+                return .invalid("/skill 后面要写技能名称，如 /skill skill-creator 帮我做个巡检技能。")
+            }
+            return .skill(name: name, rest: sub.count > 1 ? sub[1] : "")
+        default: return nil   // 未知 /xxx 与 /路径 一律当普通消息发送
         }
     }
 
     static let helpText = """
     可用斜杠命令：
-    /clear 清空本次对话的全部消息
+    /clear 清空本次对话的全部消息，用量同时清零
     /compact 把对话历史压缩成摘要，省 Token 继续聊
     /memory 开关长期记忆（本对话读取/写入记忆库）
-    /thinking 开关深度思考，可加 低/高/最大（如 /thinking 高）
+    /thinking 开关深度思考，可加 低/中/高/超高/最大（如 /thinking 高）
     /new 新聊天 · /plan 开关计划模式（只出方案不执行）
     /model 模型设置 · /server 选择目标服务器 · /skills 技能
-    /skill <名称> <问题> 用指定技能提问 · /usage 查看 Token 用量
+    /skill <名称> <问题> 用已启用的指定技能提问 · /usage 查看 Token 用量
     """
+}
+
+// MARK: - 服务商保存校验 / 模型列表合并（纯逻辑）
+
+enum AIProviderValidation {
+    /// 保存前校验，返回错误文案（nil=可保存）。不校验 API Key 是否有效（那是测试连接的事）。
+    static func error(name: String, baseURL: String, models: [String],
+                      selectedModel: String, kind: AIProviderKind) -> String? {
+        if kind.isOAuth { return "OpenAI (OAuth) 暂未接入，不能保存为可用服务商，请改用 API Key 服务商。" }
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { return "名称不能为空。" }
+        let urlText = baseURL.trimmingCharacters(in: .whitespaces)
+        guard let url = URL(string: urlText),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty else {
+            return "Base URL 不合法：要以 http:// 或 https:// 开头并带主机名，如 https://api.openai.com/v1。"
+        }
+        let cleaned = AIModelList.dedup(models)
+        if cleaned.isEmpty { return "还没有模型：先同步模型列表或手动添加一个，再保存。" }
+        if selectedModel.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "还没选使用中的模型，点一个模型设为使用中再保存。"
+        }
+        if !cleaned.contains(selectedModel) {
+            return "使用中的模型「\(selectedModel)」不在模型列表里，重新选一个再保存。"
+        }
+        return nil
+    }
+}
+
+enum AIModelList {
+    /// 去空白、去空、去重（保序）。
+    static func dedup(_ models: [String]) -> [String] {
+        var seen = Set<String>()
+        return models.compactMap { raw in
+            let m = raw.trimmingCharacters(in: .whitespaces)
+            guard !m.isEmpty, seen.insert(m).inserted else { return nil }
+            return m
+        }
+    }
+
+    /// 同步合并：拉取的在前（去重），本地手动加的、不在拉取结果里的保留在后，不被同步冲掉。
+    static func merged(existing: [String], fetched: [String]) -> [String] {
+        let fetchedClean = dedup(fetched)
+        let manual = dedup(existing).filter { !fetchedClean.contains($0) }
+        return fetchedClean + manual
+    }
 }
 
 // MARK: - 危险命令拦截
 
 enum DangerCommandGuard {
+    /// 长选项归一化：--recursive/--force/--flush 等与短选项同等对待，
+    /// 免得换个写法就绕过拦截/破坏性标红。破坏性守卫也共用这一份。
+    static func normalized(_ command: String) -> String {
+        var c = command.lowercased()
+        let map: [(String, String)] = [
+            ("--recursive", "-r"), ("--force", "-f"), ("--flush", "-F"),
+            ("--in-place", "-i"), ("--no-preserve-root", "--no-preserve-root"),
+            ("--verbose", ""), ("--interactive", "-i"),
+        ]
+        for (long, short) in map {
+            c = c.replacingOccurrences(of: long, with: short)
+        }
+        return c
+    }
+
+    /// 按 ; && || | & 换行 切段（单 & 后台执行也切，免得 `ls & rm x` 混进免确认）。
+    static func segments(_ command: String) -> [String] {
+        command
+            .replacingOccurrences(of: "&&", with: ";")
+            .replacingOccurrences(of: "||", with: ";")
+            .split(whereSeparator: { ";|&\n".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 一段命令的词（去引号粗切；只用于守卫判断，不做真 shell 解析）。
+    static func words(_ segment: String) -> [String] {
+        segment.split(whereSeparator: { " \t".contains($0) })
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+            .filter { !$0.isEmpty }
+    }
+
+    static func baseName(_ word: String) -> String {
+        (word as NSString).lastPathComponent.lowercased()
+    }
+
     /// 返回拦截原因；nil = 放行（仍可能需要用户确认）。
     static func blockReason(for command: String) -> String? {
-        let c = command.lowercased()
+        let c = normalized(command)
+        // rm 递归强制删根/家目录：短选项合并、分开、长选项归一后都查
+        for segment in segments(c) {
+            let ws = words(segment)
+            guard let first = ws.first else { continue }
+            let cmd = baseName(first)
+            let rest = Array(ws.dropFirst())
+            if cmd == "rm" {
+                var flags = ""
+                var targets: [String] = []
+                for w in rest {
+                    if w.hasPrefix("-"), w.count > 1, targets.isEmpty {
+                        flags += w.dropFirst()
+                    } else { targets.append(w) }
+                }
+                let dangerous: Set<String> = ["/", "/*", "~", "~/", "$home", "$home/",
+                                              ".", "..", "/etc", "/usr", "/var", "/boot"]
+                if flags.contains("r"), flags.contains("f"),
+                   targets.contains(where: { dangerous.contains($0) }) {
+                    return "递归强制删除根目录/家目录"
+                }
+                if targets.contains(where: { $0 == "/" || $0 == "/*" }),
+                   flags.contains("r") {
+                    return "递归删除根目录"
+                }
+            }
+            if cmd == "iptables" || cmd == "ip6tables" {
+                if rest.contains("-F") || rest.contains("--flush") {
+                    return "清空防火墙规则"
+                }
+            }
+            if ["mke2fs", "mkswap", "wipefs", "blkdiscard"].contains(cmd)
+                || cmd.hasPrefix("mkfs") {
+                return "格式化/擦除文件系统"
+            }
+            if cmd == "dd", rest.contains(where: {
+                $0.hasPrefix("of=/dev/") && isBlockDevice(String($0.dropFirst(3)))
+            }) {
+                return "dd 直写磁盘设备"
+            }
+        }
         let patterns: [(String, String)] = [
-            (#"rm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\s+(/|/\*|~|\$home)(\s|$|;)"#, "递归强制删除根目录/家目录"),
-            (#"\bmkfs(\.| )"#, "格式化文件系统"),
-            (#"\bdd\b[^|]*\bof=/dev/(sd|nvme|vd|hd)"#, "dd 直写磁盘设备"),
-            (#">\s*/dev/(sd|nvme|vd|hd)"#, "重定向写磁盘设备"),
+            (#">\s*/dev/(sd|nvme|vd|hd|mmcblk|xvd|loop|ram|nbd)"#, "重定向写磁盘设备"),
             (#":\(\)\s*\{\s*:\|:"#, "fork 炸弹"),
             (#"\b(shutdown|poweroff|halt)\b"#, "关机"),
             (#"\breboot\b"#, "重启服务器"),
             (#"\binit\s+[06]\b"#, "关机/重启"),
+            (#"\bsystemctl\s+(poweroff|reboot|halt)\b"#, "关机/重启"),
             (#"chmod\s+(-r\s+)?777\s+/(\s|$)"#, "给根目录 777 权限"),
             (#"\b(userdel|deluser)\b.*\broot\b"#, "删除 root 用户"),
             (#">\s*/etc/(passwd|shadow|sudoers)"#, "覆写系统账号文件"),
-            (#"\biptables\s+-f\b"#, "清空防火墙规则"),
             (#"\bnft\s+flush\s+ruleset\b"#, "清空防火墙规则"),
-            (#"curl[^|]*\|\s*(sudo\s+)?(ba)?sh"#, "下载脚本直接管道执行"),
-            (#"wget[^|]*\|\s*(sudo\s+)?(ba)?sh"#, "下载脚本直接管道执行"),
+            // 下载直接执行：管道给 shell/python/perl/ruby/node、进程替换、eval/source
+            (#"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"#, "下载脚本直接管道执行"),
+            (#"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(python3?|perl|ruby|node)\b"#, "下载脚本直接管道执行"),
+            (#"\b(ba|z|da)?sh\s+<\(\s*(curl|wget)"#, "下载脚本直接执行（进程替换）"),
+            (#"\b(source|\.)\s+<\(\s*(curl|wget)"#, "下载脚本直接执行（进程替换）"),
+            (#"\beval\b[^|;]*\$\(\s*(curl|wget)"#, "执行远程下载的代码"),
+            (#"\b(python3?|perl|ruby|node)\s+<\(\s*(curl|wget)"#, "下载脚本直接执行（进程替换）"),
         ]
         for (pattern, reason) in patterns {
             if c.range(of: pattern, options: .regularExpression) != nil {
@@ -532,48 +712,75 @@ enum DangerCommandGuard {
         return nil
     }
 
+    static func isBlockDevice(_ path: String) -> Bool {
+        let prefixes = ["/dev/sd", "/dev/nvme", "/dev/vd", "/dev/hd", "/dev/mmcblk",
+                        "/dev/xvd", "/dev/loop", "/dev/ram", "/dev/nbd", "/dev/disk"]
+        return prefixes.contains { path.lowercased().hasPrefix($0) }
+    }
+
     /// 只读巡检命令（inspect_server 只允许这类，且免确认）。
-    /// 按 ; && || | 拆段逐段验开头，防止 `ls; rm …` 这类链式命令混进免确认。
+    /// 收紧口径：env/curl/mount/date/hostname 这类能执行/能改状态的一律不在白名单；
+    /// 前导环境赋值、重定向、命令替换、写参数（-o/-K/--vacuum 等）一律不算只读；
+    /// 按 ; && || | & 换行切段逐段验，防链式混入。
     static func isReadOnly(_ command: String) -> Bool {
-        if command.contains(">") || command.contains("$(") || command.contains("`")
+        if command.contains(">") || command.contains("<") || command.contains("$(")
+            || command.contains("`") || command.contains("$")
             || blockReason(for: command) != nil { return false }
         let allowed: Set<String> = ["df", "du", "free", "uptime", "top", "ps", "ss", "netstat",
             "systemctl", "journalctl", "docker", "ls", "cat", "tail", "head", "grep", "uname",
-            "hostname", "whoami", "id", "ip", "ping", "curl", "lsblk", "vmstat", "iostat",
-            "env", "date", "echo", "printf", "wc", "sort", "stat", "file",
-            "which", "readlink", "mount", "lsmod", "dmesg", "last", "w", "who"]
-        let segments = command
-            .replacingOccurrences(of: "&&", with: ";")
-            .replacingOccurrences(of: "||", with: ";")
-            .split(whereSeparator: { ";|\n".contains($0) })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        guard !segments.isEmpty else { return false }
-        for segment in segments {
-            // 去掉前导环境变量赋值（FOO=bar cmd）
-            var words = segment.split(separator: " ").map(String.init)
-            while let first = words.first, first.contains("="),
-                  !first.hasPrefix("-"), words.count > 1 {
-                words.removeFirst()
+            "whoami", "id", "ip", "ping", "lsblk", "vmstat", "iostat",
+            "echo", "printf", "wc", "sort", "stat", "file",
+            "which", "readlink", "lsmod", "dmesg", "last", "w", "who"]
+        // 写文件/改状态的参数，任何白名单命令带了都不算只读
+        let writeParams: Set<String> = ["-o", "-O", "-K", "--in-place",
+            "--output", "--output-document", "--config", "--delete", "-delete",
+            "-exec", "--exec", "--rotate", "--flush", "--sync", "--clear",
+            "--kill", "--relinquish-var", "--smart-relocate"]
+        let segs = segments(command)
+        guard !segs.isEmpty else { return false }
+        for segment in segs {
+            let ws = words(segment)
+            guard let firstRaw = ws.first else { return false }
+            // 前导环境赋值（FOO=bar cmd）拒绝：可借 LD_PRELOAD 等改行为
+            if firstRaw.contains("="), !firstRaw.hasPrefix("-") { return false }
+            let first = baseName(firstRaw)
+            guard allowed.contains(first) else { return false }
+            let args = Array(ws.dropFirst()).map { $0.lowercased() }
+            for arg in args {
+                let name = String(arg.split(separator: "=").first ?? "")
+                if writeParams.contains(name) { return false }
+                if name.hasPrefix("--vacuum") || name.hasPrefix("--output")
+                    || name.hasPrefix("--config") { return false }
             }
-            guard let first = words.first?.lowercased(), allowed.contains(first) else {
-                return false
-            }
-            if first == "systemctl" {
-                let ok = ["status", "is-active", "is-enabled", "list-units", "show"]
-                guard ok.contains(where: { segment.contains("systemctl \($0)") })
-                        || segment == "systemctl" else { return false }
-            }
-            if first == "docker" {
+            switch first {
+            case "systemctl":
+                let subs = args.filter { !$0.hasPrefix("-") }
+                let ok = ["status", "is-active", "is-enabled", "is-failed",
+                          "list-units", "list-unit-files", "show", "cat"]
+                guard subs.isEmpty || ok.contains(subs[0]) else { return false }
+            case "docker":
+                let subs = args.filter { !$0.hasPrefix("-") }
                 let ok = ["ps", "stats", "images", "logs", "inspect", "version", "info"]
-                guard ok.contains(where: { segment.contains("docker \($0)") }) else {
-                    return false
-                }
-            }
-            if first == "ip" {
-                let bad = ["add", "del", "delete", "flush", "set"]
-                guard !bad.contains(where: { segment.contains(" \($0) ") || segment.hasSuffix(" \($0)") })
+                guard let sub = subs.first, ok.contains(sub) else { return false }
+                if args.contains("-f") || args.contains("--follow") { return false }
+            case "ip":
+                let bad = ["add", "del", "delete", "flush", "set", "replace", "change"]
+                guard !args.contains(where: { bad.contains($0) }) else { return false }
+            case "ping":
+                // 不带 -c 会一直 ping 到超时，不算巡检
+                guard args.contains("-c") || args.contains(where: { $0.hasPrefix("-c") && $0.count > 2 })
                 else { return false }
+            case "top":
+                guard args.contains("-b") || args.contains(where: { $0.hasPrefix("-") && $0.contains("b") })
+                else { return false }
+            case "dmesg":
+                if args.contains("-C") || args.contains("-c") { return false }
+            case "tail":
+                if args.contains("-f") || args.contains("--follow") { return false }
+            case "journalctl":
+                if args.contains("-f") || args.contains("--follow") { return false }
+            default:
+                break
             }
         }
         return true
@@ -676,23 +883,12 @@ extension TokenUsage {
         inputTokens = try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
         outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
         cachedInputTokens = try c.decodeIfPresent(Int.self, forKey: .cachedInputTokens) ?? 0
+        cacheCreationTokens = try c.decodeIfPresent(Int.self, forKey: .cacheCreationTokens) ?? 0
         requestCount = try c.decodeIfPresent(Int.self, forKey: .requestCount) ?? 0
     }
 }
 
 
-extension AIConversation {
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "新聊天"
-        messages = try c.decodeIfPresent([AIMessage].self, forKey: .messages) ?? []
-        usage = try c.decodeIfPresent(TokenUsage.self, forKey: .usage) ?? TokenUsage()
-        serverID = try c.decodeIfPresent(UUID.self, forKey: .serverID)
-        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
-        contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens) ?? 0
-    }
-}
 
 
 // MARK: - 工具卡片纯逻辑（折叠/行数/耗时/成败）
