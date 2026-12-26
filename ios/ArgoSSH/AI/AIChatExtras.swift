@@ -249,40 +249,121 @@ struct AISkillPanelView: View {
     }
 }
 
-// MARK: - 内置浏览器
+// MARK: - 内置浏览器（多标签）
+
+struct AIBrowserTab: Identifiable, Equatable {
+    var id: UUID = UUID()
+    var url: URL
+    var title: String { url.host ?? url.absoluteString }
+}
+
+/// 浏览器标签库：手动打开与 AI browser_open 打开的页面都进这里。
+@MainActor
+final class AIBrowserTabs: ObservableObject {
+    static let shared = AIBrowserTabs()
+    @Published private(set) var tabs: [AIBrowserTab] = []
+    @Published var selectedID: UUID?
+
+    var selectedTab: AIBrowserTab? { tabs.first { $0.id == selectedID } }
+
+    /// 打开 URL：已有同址标签则选中它，否则新建标签并选中。
+    func open(_ url: URL) {
+        if let existing = tabs.first(where: { $0.url == url }) {
+            selectedID = existing.id
+            return
+        }
+        let tab = AIBrowserTab(url: url)
+        tabs.append(tab)
+        selectedID = tab.id
+    }
+
+    func close(_ tab: AIBrowserTab) {
+        tabs.removeAll { $0.id == tab.id }
+        if selectedID == tab.id {
+            selectedID = tabs.last?.id
+        }
+    }
+
+    func closeAll() {
+        tabs = []
+        selectedID = nil
+    }
+}
 
 struct AIBrowserView: View {
     @Environment(\.dismiss) private var dismiss
-    @State var urlText: String
-    @State private var currentURL: URL?
+    @ObservedObject private var browserTabs = AIBrowserTabs.shared
+    @State private var urlText: String
 
     init(initialURL: String = "") {
         _urlText = State(initialValue: initialURL)
-        _currentURL = State(initialValue: URL(string: initialURL))
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    TextField("输入网址，如 https://example.com", text: $urlText)
+                    TextField("https://example.com", text: $urlText)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .glassField()
-                        .onSubmit { open() }
-                    Button("打开") { open() }
+                        .onSubmit { openFromAddressBar() }
+                    Button("打开") { openFromAddressBar() }
                         .buttonStyle(.glass)
                 }
                 .padding(.horizontal, GlassTheme.pagePadding)
                 .padding(.vertical, 10)
-                if let currentURL {
-                    AIWebView(url: currentURL)
+
+                if !browserTabs.tabs.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(browserTabs.tabs) { tab in
+                                HStack(spacing: 6) {
+                                    Image(systemName: "globe").font(.caption)
+                                    Text(tab.title).lineLimit(1)
+                                    Button {
+                                        browserTabs.close(tab)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                    }
+                                    .accessibilityLabel("关闭标签 \(tab.title)")
+                                }
+                                .font(.subheadline)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Capsule().fill(
+                                    browserTabs.selectedID == tab.id
+                                        ? GlassTheme.accent.opacity(0.35)
+                                        : Color.primary.opacity(0.08)))
+                                .contentShape(Capsule())
+                                .onTapGesture {
+                                    browserTabs.selectedID = tab.id
+                                    urlText = tab.url.absoluteString
+                                }
+                            }
+                        }
+                        .padding(.horizontal, GlassTheme.pagePadding)
+                    }
+                    .padding(.bottom, 8)
+                }
+
+                if let tab = browserTabs.selectedTab {
+                    AIWebView(url: tab.url)
+                        .id(tab.id)
                 } else {
                     Spacer()
-                    VStack(spacing: 8) {
-                        Image(systemName: "globe").font(.largeTitle).foregroundStyle(.secondary)
-                        Text("输入网址打开，或让 AI 用 browser_open 打开页面。")
+                    VStack(spacing: 12) {
+                        Image(systemName: "safari.fill")
+                            .font(.system(size: 54))
+                            .foregroundStyle(.white)
+                            .frame(width: 92, height: 92)
+                            .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .fill(LinearGradient(
+                                    colors: [.blue, .cyan],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing)))
+                        Text("暂无浏览器标签页").font(.title3.bold())
+                        Text("在此打开网址，或让 AI 调用 browser_open。")
                             .font(.footnote).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }
@@ -294,17 +375,31 @@ struct AIBrowserView: View {
             .navigationTitle("浏览器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("全部关闭") { browserTabs.closeAll() }
+                        .disabled(browserTabs.tabs.isEmpty)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let tab = browserTabs.selectedTab {
+                    urlText = tab.url.absoluteString
+                } else if !urlText.isEmpty {
+                    openFromAddressBar()
                 }
             }
         }
     }
 
-    private func open() {
+    private func openFromAddressBar() {
         var text = urlText.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return }
         if !text.contains("://") { text = "https://" + text }
-        currentURL = URL(string: text)
+        guard let url = URL(string: text) else { return }
+        urlText = url.absoluteString
+        browserTabs.open(url)
     }
 }
 
@@ -327,6 +422,8 @@ enum AIBrowserTool {
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             return "URL 不合法：\(urlString)"
         }
+        // AI 打开的页面进浏览器标签列表，用户可在浏览器页查看
+        await MainActor.run { AIBrowserTabs.shared.open(url) }
         do {
             var req = URLRequest(url: url)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15",

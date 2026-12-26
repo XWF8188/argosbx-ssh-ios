@@ -159,6 +159,7 @@ final class AIChatEngine: ObservableObject {
             while rounds <= ai.settings.maxToolRounds {
                 rounds += 1
                 var assistantText = ""
+                var reasoningText = ""
                 var toolCalls: [AIToolCall] = []
                 let assistantIndex = conversation.messages.count
                 conversation.messages.append(AIMessage(role: .assistant, content: ""))
@@ -172,6 +173,9 @@ final class AIChatEngine: ObservableObject {
                         case .textDelta(let delta):
                             assistantText += delta
                             conversation.messages[assistantIndex].content = assistantText
+                        case .reasoningDelta(let delta):
+                            reasoningText += delta
+                            conversation.messages[assistantIndex].reasoning = reasoningText
                         case .toolCalls(let calls):
                             toolCalls = calls
                         case .usage(let usage):
@@ -225,7 +229,7 @@ final class AIChatEngine: ObservableObject {
                     }
                     return
                 }
-                if assistantText.isEmpty, toolCalls.isEmpty {
+                if assistantText.isEmpty, reasoningText.isEmpty, toolCalls.isEmpty {
                     conversation.messages.remove(at: assistantIndex)
                 }
                 ai.upsertConversation(conversation)
@@ -233,9 +237,15 @@ final class AIChatEngine: ObservableObject {
                 guard !toolCalls.isEmpty, !planMode,
                       server != nil || ai.settings.browserSkillEnabled else { return }
                 for call in toolCalls {
+                    let started = Date()
                     let result = await runTool(call, ai: ai, server: server)
                     executedToolCountThisTurn += 1
-                    conversation.messages.append(AIMessage(role: .tool, content: result, toolName: call.name))
+                    let command = call.name == "browser_open" ? call.url : call.command
+                    conversation.messages.append(AIMessage(
+                        role: .tool, content: result, toolName: call.name,
+                        toolCommand: command.isEmpty ? nil : command,
+                        toolDurationSeconds: Date().timeIntervalSince(started),
+                        toolSucceeded: !AIToolCardLogic.isFailureResult(result)))
                     ai.upsertConversation(conversation)
                 }
                 if rounds > ai.settings.maxToolRounds {
@@ -394,6 +404,9 @@ struct AIChatView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var videoItem: PhotosPickerItem?
     @State private var selectedServerID: UUID?
+    /// 自动滚动跟随：流式时跟到底；手动上滑后停，滑回底部/点浮钮恢复
+    @State private var followBottom = true
+    @State private var userDragging = false
 
     private var engine: AIChatEngine { sessions.current }
 
@@ -404,6 +417,13 @@ struct AIChatView: View {
 
     private var selectedServer: ServerProfile? {
         serverStore.servers.first { $0.id == selectedServerID }
+    }
+
+    /// 流式内容变化签名：正文/思考增长都触发跟随滚动
+    private var streamSignature: Int {
+        let last = engine.conversation.messages.last
+        return (last?.content.count ?? 0) + (last?.reasoning?.count ?? 0)
+            + engine.conversation.messages.count * 1_000_000
     }
 
     var body: some View {
@@ -442,14 +462,55 @@ struct AIChatView: View {
                                 }
                             }
                         }
+                        Color.clear.frame(height: 1).id("chat-bottom")
                     }
                     .padding(.horizontal, GlassTheme.pagePadding)
                     .padding(.vertical, GlassTheme.cardSpacing)
                 }
-                .onChange(of: engine.conversation.messages.count) { _, _ in
-                    if let last = engine.conversation.messages.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8)
+                        .onChanged { _ in userDragging = true }
+                        .onEnded { _ in
+                            // 等惯性滑动结束再放开，避免误判跟随状态
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                                userDragging = false
+                            }
+                        })
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    geo.contentSize.height - geo.contentOffset.y
+                        - geo.containerSize.height < 90
+                } action: { _, nearBottom in
+                    // 只有手动滑动才改变跟随状态；流式长高不算手动上滑
+                    if userDragging { followBottom = nearBottom }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !followBottom {
+                        Button {
+                            followBottom = true
+                            withAnimation { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                        } label: {
+                            Label("回到底部", systemImage: "arrow.down")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                        }
+                        .buttonStyle(.glass)
+                        .padding(.trailing, GlassTheme.pagePadding)
+                        .padding(.bottom, 10)
+                        .accessibilityLabel("回到底部并恢复跟随")
                     }
+                }
+                .onChange(of: engine.conversation.messages.count) { _, _ in
+                    if followBottom {
+                        withAnimation { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                    }
+                }
+                .onChange(of: streamSignature) { _, _ in
+                    if followBottom {
+                        proxy.scrollTo("chat-bottom", anchor: .bottom)
+                    }
+                }
+                .onAppear {
+                    proxy.scrollTo("chat-bottom", anchor: .bottom)
                 }
             }
             if engine.planMode {
@@ -611,15 +672,56 @@ struct AIChatView: View {
                 note: "视频附件已选入；当前模型接口不直接发送视频内容，仅作占位说明随消息发送。"))
             videoItem = nil
         }
-        .confirmationDialog("在 \(engine.pendingCommand?.serverName ?? "") 上执行命令？",
-                            isPresented: Binding(get: { engine.pendingCommand != nil },
-                                                 set: { if !$0 { engine.resolveConfirm(false) } }),
-                            titleVisibility: .visible) {
-            Button("执行") { engine.resolveConfirm(true) }
-            Button("拒绝", role: .cancel) { engine.resolveConfirm(false) }
-        } message: {
-            Text(engine.pendingCommand.map { "[\($0.toolName)] \($0.command)" } ?? "")
+        .sheet(item: Binding(get: { engine.pendingCommand },
+                             set: { if $0 == nil { engine.resolveConfirm(false) } })) { pending in
+            confirmSheet(pending)
+                .interactiveDismissDisabled(true)
+                .presentationDetents([.medium, .large])
         }
+    }
+
+    /// 命令确认：必须点「执行/拒绝」，点空白/下滑都关不掉，防误触打断思考。
+    private func confirmSheet(_ pending: AIChatEngine.PendingCommand) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("在 \(pending.serverName) 上执行命令？",
+                  systemImage: "terminal")
+                .font(.headline)
+            Text("工具：\(pending.toolName) · 确认前看清完整命令，拒绝不会执行。")
+                .font(.footnote).foregroundStyle(.secondary)
+            ScrollView {
+                Text(pending.command)
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .frame(maxHeight: 320)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(red: 0.07, green: 0.07, blue: 0.12)))
+            HStack(spacing: 8) {
+                AICopyButton(text: pending.command, label: "复制命令")
+                Spacer()
+            }
+            HStack(spacing: 12) {
+                Button(role: .cancel) {
+                    engine.resolveConfirm(false)
+                } label: {
+                    Text("拒绝").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    engine.resolveConfirm(true)
+                } label: {
+                    Text("执行").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(GlassTheme.accent)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(GlassTheme.pagePadding)
+        .glassPage()
     }
 
     private var emptyState: some View {
@@ -693,27 +795,36 @@ struct AIChatView: View {
                 }
             }
         case .assistant:
-            GlassCard {
-                Text(markdown(message.content.isEmpty ? "…" : message.content))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 8) {
+                if let reasoning = message.reasoning, !reasoning.isEmpty {
+                    AIReasoningView(
+                        text: reasoning,
+                        isStreaming: engine.isStreaming
+                            && engine.conversation.messages.last?.id == message.id)
+                }
+                if !message.content.isEmpty || message.reasoning == nil {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if message.content.isEmpty {
+                                Text("…").foregroundStyle(.secondary)
+                            } else {
+                                AIMarkdownView(text: message.content)
+                            }
+                            if !message.content.isEmpty {
+                                HStack {
+                                    Spacer()
+                                    AICopyButton(text: message.content)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         case .tool:
-            GlassCard(title: "工具 · \(message.toolName ?? "")") {
-                Text(message.content)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
+            AIToolCardsView(message: message)
         case .system:
             EmptyView()
         }
-    }
-
-    private func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text,
-                               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
     }
 
     private var inputBar: some View {

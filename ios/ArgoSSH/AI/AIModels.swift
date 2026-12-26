@@ -176,6 +176,14 @@ struct AIMessage: Identifiable, Codable, Equatable {
     var toolName: String? = nil
     var date: Date = Date()
     var attachments: [AIAttachment] = []
+    /// 模型思考过程（reasoning），UI 灰色斜体可折叠展示，不发回模型
+    var reasoning: String? = nil
+    /// 工具消息：实际执行的命令/URL（「运行脚本」卡展示）
+    var toolCommand: String? = nil
+    /// 工具消息：执行耗时（秒，「运行脚本 x.xs」）
+    var toolDurationSeconds: Double? = nil
+    /// 工具消息：是否成功（绿色勾 / 红色叉）
+    var toolSucceeded: Bool? = nil
 }
 
 extension AIMessage {
@@ -187,6 +195,10 @@ extension AIMessage {
         toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
         date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
         attachments = try c.decodeIfPresent([AIAttachment].self, forKey: .attachments) ?? []
+        reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning)
+        toolCommand = try c.decodeIfPresent(String.self, forKey: .toolCommand)
+        toolDurationSeconds = try c.decodeIfPresent(Double.self, forKey: .toolDurationSeconds)
+        toolSucceeded = try c.decodeIfPresent(Bool.self, forKey: .toolSucceeded)
     }
 }
 
@@ -467,5 +479,50 @@ extension AIConversation {
         serverID = try c.decodeIfPresent(UUID.self, forKey: .serverID)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
         contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens) ?? 0
+    }
+}
+
+
+// MARK: - 工具卡片纯逻辑（折叠/行数/耗时/成败）
+
+enum AIToolCardLogic {
+    /// 脚本卡与工具输出卡默认折叠，长输出不刷屏
+    static let defaultExpanded = false
+    /// 折叠时预览的行数
+    static let previewLineLimit = 2
+
+    static func lineCount(_ text: String) -> Int {
+        if text.isEmpty { return 0 }
+        var lines = text.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }   // 末尾换行不算一行
+        return lines.count
+    }
+
+    static func preview(_ text: String, maxLines: Int = previewLineLimit) -> String {
+        text.components(separatedBy: "\n").prefix(maxLines).joined(separator: "\n")
+    }
+
+    static func durationText(_ seconds: Double?) -> String {
+        guard let seconds else { return "" }
+        return String(format: "%.1fs", seconds)
+    }
+
+    /// 工具名 → 卡片标题
+    static func scriptTitle(toolName: String?) -> String {
+        switch toolName {
+        case "inspect_server": return "巡检脚本"
+        case "browser_open": return "打开网页"
+        default: return "运行脚本"
+        }
+    }
+
+    /// 由工具结果文本判断成败（引擎内部的拦截/拒绝/超时文案算失败）
+    static func isFailureResult(_ result: String) -> Bool {
+        let prefixes = ["已拦截", "用户拒绝", "inspect_server 只允许", "没找到这台服务器",
+                        "没有选目标服务器", "工具参数里没有命令", "执行超时",
+                        "浏览器技能未启用", "URL 不合法", "打开网页失败",
+                        "计划模式下不执行"]
+        if prefixes.contains(where: { result.hasPrefix($0) }) { return true }
+        return result.contains("\n[失败]") || result.hasPrefix("[失败]")
     }
 }

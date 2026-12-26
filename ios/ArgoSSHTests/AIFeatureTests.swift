@@ -241,4 +241,102 @@ final class AIFeatureTests: XCTestCase {
             XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("apiKey"))
         }
     }
+
+    // MARK: - 工具卡片 / Markdown（v1.1.31）
+
+    func testToolCardLineCountAndPreview() {
+        XCTAssertEqual(AIToolCardLogic.lineCount(""), 0)
+        XCTAssertEqual(AIToolCardLogic.lineCount("一行"), 1)
+        XCTAssertEqual(AIToolCardLogic.lineCount("a\nb\nc"), 3)
+        XCTAssertEqual(AIToolCardLogic.lineCount("a\nb\n"), 2)   // 末尾换行不算
+        XCTAssertEqual(AIToolCardLogic.preview("1\n2\n3\n4"), "1\n2")
+        XCTAssertFalse(AIToolCardLogic.defaultExpanded)          // 默认折叠
+        XCTAssertEqual(AIToolCardLogic.durationText(2.83), "2.8s")
+        XCTAssertEqual(AIToolCardLogic.durationText(nil), "")
+        XCTAssertEqual(AIToolCardLogic.scriptTitle(toolName: "execute_script"), "运行脚本")
+        XCTAssertEqual(AIToolCardLogic.scriptTitle(toolName: "inspect_server"), "巡检脚本")
+        XCTAssertEqual(AIToolCardLogic.scriptTitle(toolName: "browser_open"), "打开网页")
+    }
+
+    func testToolFailureClassification() {
+        XCTAssertTrue(AIToolCardLogic.isFailureResult("已拦截危险命令（关机）：shutdown"))
+        XCTAssertTrue(AIToolCardLogic.isFailureResult("用户拒绝执行：rm x"))
+        XCTAssertTrue(AIToolCardLogic.isFailureResult("执行超时（180 秒），已放弃等待。"))
+        XCTAssertTrue(AIToolCardLogic.isFailureResult("输出\n[失败] 连接断开"))
+        XCTAssertFalse(AIToolCardLogic.isFailureResult("total 8\ndrwxr-xr-x 2 root root"))
+        XCTAssertFalse(AIToolCardLogic.isFailureResult("（无输出）"))
+    }
+
+    func testMarkdownTableParsing() {
+        let md = """
+        前言
+        | 协议 | 端口 | 说明 |
+        | --- | --- | --- |
+        | MASQUE | 55134 UDP | h3 |
+        | TUIC v5 | 55138 UDP | BBR |
+        结尾
+        """
+        let blocks = AIMarkdownParser.parse(md)
+        XCTAssertEqual(blocks.count, 3)
+        guard case .table(let headers, let rows) = blocks[1] else {
+            return XCTFail("第二块应是表格，实际 \(blocks[1])")
+        }
+        XCTAssertEqual(headers, ["协议", "端口", "说明"])
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0], ["MASQUE", "55134 UDP", "h3"])
+        XCTAssertEqual(rows[1][0], "TUIC v5")
+        XCTAssertTrue(AIMarkdownParser.isTableSeparator("| :--- | ---: |"))
+        XCTAssertFalse(AIMarkdownParser.isTableSeparator("| a | b |"))
+        XCTAssertEqual(AIMarkdownParser.tableCells("| a | b |"), ["a", "b"])
+    }
+
+    func testMarkdownBlocksParsing() {
+        let md = """
+        # 标题
+        正文 **粗体** 与 `code`
+        - 第一项
+        - 第二项
+        1. 有序一
+        2. 有序二
+        > 引用一句
+        ```bash
+        echo hi
+        ```
+        ```mermaid
+        graph TD; A-->B
+        ```
+        ---
+        """
+        let blocks = AIMarkdownParser.parse(md)
+        XCTAssertEqual(blocks[0], .heading(level: 1, text: "标题"))
+        XCTAssertTrue(blocks.contains(.list(items: ["第一项", "第二项"], ordered: false)))
+        XCTAssertTrue(blocks.contains(.list(items: ["有序一", "有序二"], ordered: true)))
+        XCTAssertTrue(blocks.contains(.quote("引用一句")))
+        XCTAssertTrue(blocks.contains(.code(language: "bash", code: "echo hi")))
+        XCTAssertTrue(blocks.contains(.code(language: "mermaid", code: "graph TD; A-->B")))
+        XCTAssertTrue(blocks.contains(.rule))
+        // 流式未闭合代码围栏不崩
+        XCTAssertEqual(AIMarkdownParser.parse("```bash\necho"),
+                       [.code(language: "bash", code: "echo")])
+        // 普通含 | 的句子不是表格
+        XCTAssertEqual(AIMarkdownParser.parse("a | b 不是表格"),
+                       [.paragraph("a | b 不是表格")])
+    }
+
+    func testToolMessageFieldsRoundTripAndOldJSON() throws {
+        var message = AIMessage(role: .tool, content: "out", toolName: "execute_script",
+                                toolCommand: "ls -la", toolDurationSeconds: 2.8,
+                                toolSucceeded: true)
+        message.reasoning = nil
+        let decoded = try JSONDecoder().decode(
+            AIMessage.self, from: JSONEncoder().encode(message))
+        XCTAssertEqual(decoded.toolCommand, "ls -la")
+        XCTAssertEqual(decoded.toolDurationSeconds ?? 0, 2.8, accuracy: 0.001)
+        XCTAssertEqual(decoded.toolSucceeded, true)
+        // 旧版消息 JSON 没有新字段，必须能解码
+        let old = #"{"role":"assistant","content":"hi"}"#
+        let oldDecoded = try JSONDecoder().decode(AIMessage.self, from: Data(old.utf8))
+        XCTAssertNil(oldDecoded.reasoning)
+        XCTAssertNil(oldDecoded.toolCommand)
+    }
 }

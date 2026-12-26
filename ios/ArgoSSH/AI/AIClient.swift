@@ -16,6 +16,8 @@ struct AIToolCall: Equatable {
 
 enum AIStreamEvent {
     case textDelta(String)
+    /// 模型思考过程增量（reasoning_content / thinking / reasoning summary）
+    case reasoningDelta(String)
     case toolCalls([AIToolCall])
     case usage(TokenUsage)
     case finished
@@ -57,7 +59,7 @@ struct AIClient {
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let ua = settings.userAgentMode == "自定义" ? settings.customUserAgent.trimmingCharacters(in: .whitespaces) : ""
-        req.setValue(ua.isEmpty ? "ArgoSSH/1.1.29 (iOS)" : ua, forHTTPHeaderField: "User-Agent")
+        req.setValue(ua.isEmpty ? "ArgoSSH/1.1.31 (iOS)" : ua, forHTTPHeaderField: "User-Agent")
         if provider.protocolKind == .anthropicMessages {
             req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
@@ -251,6 +253,13 @@ struct AIClient {
             if let text = delta["content"] as? String, !text.isEmpty {
                 continuation.yield(.textDelta(text))
             }
+            // DeepSeek/Qwen 等的思考字段
+            for key in ["reasoning_content", "reasoning"] {
+                if let thinking = delta[key] as? String, !thinking.isEmpty {
+                    continuation.yield(.reasoningDelta(thinking))
+                    break
+                }
+            }
             if let calls = delta["tool_calls"] as? [[String: Any]] {
                 for call in calls {
                     let index = call["index"] as? Int ?? 0
@@ -357,6 +366,10 @@ struct AIClient {
                    let text = delta["text"] as? String, !text.isEmpty {
                     continuation.yield(.textDelta(text))
                 }
+                if delta["type"] as? String == "thinking_delta",
+                   let thinking = delta["thinking"] as? String, !thinking.isEmpty {
+                    continuation.yield(.reasoningDelta(thinking))
+                }
                 if delta["type"] as? String == "input_json_delta",
                    let partial = delta["partial_json"] as? String {
                     let index = obj["index"] as? Int ?? 0
@@ -459,6 +472,10 @@ struct AIClient {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
             switch type {
+            case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+                if let delta = obj["delta"] as? String, !delta.isEmpty {
+                    continuation.yield(.reasoningDelta(delta))
+                }
             case "response.output_text.delta":
                 if let delta = obj["delta"] as? String, !delta.isEmpty {
                     continuation.yield(.textDelta(delta))
