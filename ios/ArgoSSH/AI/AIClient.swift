@@ -106,12 +106,19 @@ struct AIClient {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    if provider.protocolKind == .anthropicMessages {
+                    switch provider.protocolKind {
+                    case .anthropicMessages:
                         try await streamAnthropic(system: system, history: history,
-                                                  toolsEnabled: toolsEnabled, into: continuation)
-                    } else {
+                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                                  into: continuation)
+                    case .openAIResponses:
+                        try await streamResponses(system: system, history: history,
+                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                                  into: continuation)
+                    case .openAIChat:
                         try await streamOpenAI(system: system, history: history,
-                                               toolsEnabled: toolsEnabled, into: continuation)
+                                               toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                               into: continuation)
                     }
                     continuation.yield(.finished)
                     continuation.finish()
