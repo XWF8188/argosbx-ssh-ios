@@ -557,6 +557,7 @@ struct AIChatView: View {
     @EnvironmentObject private var ai: AIStore
     @EnvironmentObject private var serverStore: ServerStore
     @StateObject private var sessions: AIChatSessionManager
+    @StateObject private var voice = AIVoiceInputController()
     @State private var input: String = ""
     @State private var attachments: [AIAttachment] = []
     @State private var showHistory = false
@@ -867,6 +868,19 @@ struct AIChatView: View {
             }
             .ignoresSafeArea()
         }
+        .alert("语音输入", isPresented: Binding(
+            get: { voice.alertMessage != nil },
+            set: { if !$0 { voice.alertMessage = nil } })) {
+            Button("去设置") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+                voice.alertMessage = nil
+            }
+            Button("知道了", role: .cancel) { voice.alertMessage = nil }
+        } message: {
+            Text(voice.alertMessage ?? "")
+        }
         .alert("相机不可用", isPresented: $cameraUnavailable) {
             Button("好", role: .cancel) {}
         } message: {
@@ -1031,10 +1045,32 @@ struct AIChatView: View {
                     }
                 }
             }
+            if voice.isRecording {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(.red)
+                        .symbolEffect(.variableColor.iterative, isActive: true)
+                    Text("中文听写中…说完再点麦克风停止，文字可编辑，不会自动发送")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                }
+            }
             HStack(spacing: 8) {
                 TextField("消息（/ 查看斜杠命令）", text: $input, axis: .vertical)
                     .lineLimit(1...5)
                     .glassField()
+                Button {
+                    voice.toggle(currentInput: input) { input = $0 }
+                } label: {
+                    Image(systemName: voice.isRecording ? "mic.fill" : "mic")
+                        .font(.title3)
+                        .foregroundStyle(voice.isRecording ? .red : .primary)
+                        .scaleEffect(voice.isRecording ? 1.15 : 1)
+                        .animation(voice.isRecording
+                                   ? .easeInOut(duration: 0.6).repeatForever(autoreverses: true)
+                                   : .default, value: voice.isRecording)
+                }
+                .accessibilityLabel(voice.isRecording ? "停止语音输入" : "语音输入（中文听写）")
                 if engine.isStreaming {
                     Button { engine.stop() } label: {
                         Image(systemName: "stop.circle.fill").font(.title2)
