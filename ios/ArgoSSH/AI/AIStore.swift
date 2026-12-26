@@ -10,6 +10,7 @@ final class AIStore: ObservableObject {
     @Published var skills: [AISkill] = []
     @Published var sentMessages: [AISentMessage] = []
     @Published var openChatIDs: [UUID] = []   // Open Chats：后台打开的会话
+    @Published var memories: [AIMemoryEntry] = []   // 长期记忆库（/memory）
 
     private let defaults = UserDefaults.standard
 
@@ -125,6 +126,26 @@ final class AIStore: ObservableObject {
 
     func saveSettings() { save() }
 
+    // MARK: - 长期记忆库
+
+    /// AI 通过 save_memory 写入：先脱敏再存，凭据不进记忆库；去重、上限 200 条。
+    @discardableResult
+    func addMemory(_ content: String) -> Bool {
+        let cleaned = AISecretRedactor.redacted(content)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return false }
+        guard !memories.contains(where: { $0.content == cleaned }) else { return true }
+        memories.insert(AIMemoryEntry(content: cleaned), at: 0)
+        if memories.count > 200 { memories = Array(memories.prefix(200)) }
+        save()
+        return true
+    }
+
+    func deleteMemory(_ entry: AIMemoryEntry) {
+        memories.removeAll { $0.id == entry.id }
+        save()
+    }
+
     // MARK: - 持久化
 
     private func load() {
@@ -156,6 +177,10 @@ final class AIStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([AISentMessage].self, from: data) {
             sentMessages = decoded
         }
+        if let data = defaults.data(forKey: "ai.memories.v1"),
+           let decoded = try? JSONDecoder().decode([AIMemoryEntry].self, from: data) {
+            memories = decoded
+        }
         if let data = defaults.data(forKey: "ai.openChatIDs.v1"),
            let decoded = try? JSONDecoder().decode([UUID].self, from: data) {
             openChatIDs = decoded
@@ -178,6 +203,9 @@ final class AIStore: ObservableObject {
         }
         if let data = try? JSONEncoder().encode(sentMessages) {
             defaults.set(data, forKey: "ai.sentMessages.v1")
+        }
+        if let data = try? JSONEncoder().encode(memories) {
+            defaults.set(data, forKey: "ai.memories.v1")
         }
         if let data = try? JSONEncoder().encode(openChatIDs) {
             defaults.set(data, forKey: "ai.openChatIDs.v1")

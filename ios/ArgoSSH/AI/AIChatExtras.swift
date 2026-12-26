@@ -187,8 +187,37 @@ struct AIUsageDetailView: View {
 struct AISkillPanelView: View {
     @EnvironmentObject private var ai: AIStore
     @Environment(\.dismiss) private var dismiss
+    var memoryEnabled: Bool = false
+    var thinkingEffort: AIReasoningEffort = .medium
     var onPickSkill: (AISkill) -> Void
     var onPickCommand: (String) -> Void
+    var onRunCommand: (String) -> Void = { _ in }
+    var onSetThinking: (AIReasoningEffort) -> Void = { _ in }
+
+    @State private var localMemoryEnabled: Bool?
+    @State private var localThinking: AIReasoningEffort?
+
+    private var memoryOn: Bool { localMemoryEnabled ?? memoryEnabled }
+    private var thinking: AIReasoningEffort { localThinking ?? thinkingEffort }
+
+    private func commandRow(icon: String, title: String, detail: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: icon)
+                    .font(.title3).foregroundStyle(.secondary)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline).foregroundStyle(.primary)
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 
     var body: some View {
         NavigationStack {
@@ -219,8 +248,62 @@ struct AISkillPanelView: View {
                     Text("斜杠命令").font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     GlassCard {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(["/new 新聊天", "/clear 清空当前对话", "/plan 计划模式",
+                        VStack(alignment: .leading, spacing: 16) {
+                            commandRow(icon: "trash", title: "/clear",
+                                       detail: "清空本次对话的全部消息") {
+                                onRunCommand("/clear")
+                                dismiss()
+                            }
+                            commandRow(icon: "arrow.down.right.and.arrow.up.left",
+                                       title: "/compact",
+                                       detail: "把对话历史压缩成摘要，省 Token 继续聊") {
+                                onRunCommand("/compact")
+                                dismiss()
+                            }
+                            commandRow(icon: "brain.head.profile", title: "/memory",
+                                       detail: AIMemoryLogic.description(enabled: memoryOn)) {
+                                localMemoryEnabled = !memoryOn
+                                onRunCommand("/memory")
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(alignment: .top, spacing: 12) {
+                                    Image(systemName: "lightbulb.max")
+                                        .font(.title3)
+                                        .foregroundStyle(thinking == .off ? .secondary : GlassTheme.accent)
+                                        .frame(width: 28)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("/thinking").font(.headline)
+                                            .foregroundStyle(thinking == .off ? .primary : GlassTheme.accent)
+                                        Text("开关深度思考，思考越深越准，也越耗 Token")
+                                            .font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if thinking != .off {
+                                        Button("关闭") {
+                                            localThinking = .off
+                                            onSetThinking(.off)
+                                        }
+                                        .font(.footnote)
+                                    }
+                                }
+                                Picker("深度思考", selection: Binding(
+                                    get: {
+                                        switch thinking {
+                                        case .off: return AIReasoningEffort.off
+                                        case .minimal, .low: return .low
+                                        case .medium, .high, .xhigh: return .high
+                                        case .max: return .max
+                                        }
+                                    },
+                                    set: { localThinking = $0; onSetThinking($0) })) {
+                                    Text("低").tag(AIReasoningEffort.low)
+                                    Text("高").tag(AIReasoningEffort.high)
+                                    Text("最大").tag(AIReasoningEffort.max)
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                            Divider()
+                            ForEach(["/new 新聊天", "/plan 计划模式（只出方案不执行）",
                                      "/model 模型设置", "/server 选择目标服务器",
                                      "/skills 技能", "/usage 查看 Token 用量", "/help 帮助"],
                                     id: \.self) { line in
@@ -239,6 +322,65 @@ struct AISkillPanelView: View {
             }
             .glassPage()
             .navigationTitle("技能与命令")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 记忆库
+
+struct AIMemoryLibraryView: View {
+    @EnvironmentObject private var ai: AIStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: GlassTheme.cardSpacing) {
+                    if ai.memories.isEmpty {
+                        GlassCard {
+                            VStack(spacing: 8) {
+                                Image(systemName: "brain.head.profile")
+                                    .font(.largeTitle).foregroundStyle(.secondary)
+                                Text("记忆库是空的").font(.headline)
+                                Text("在对话里用 /memory 开启记忆，AI 会把值得长期记住的事写到这里。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                        ForEach(ai.memories) { entry in
+                            GlassCard {
+                                HStack(alignment: .top, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.content)
+                                            .textSelection(.enabled)
+                                        Text(entry.date.formatted(date: .abbreviated, time: .shortened))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        ai.deleteMemory(entry)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .accessibilityLabel("删除这条记忆")
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, GlassTheme.pagePadding)
+                .padding(.vertical, GlassTheme.cardSpacing)
+            }
+            .glassPage()
+            .navigationTitle("记忆库")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

@@ -317,11 +317,93 @@ struct AIConversation: Identifiable, Codable, Equatable {
     var messages: [AIMessage] = []
     var usage: TokenUsage = TokenUsage()
     var serverID: UUID? = nil
+    /// 本对话记忆开关（/memory），默认关：关时不读取也不写入记忆库
+    var memoryEnabled: Bool = false
     var updatedAt: Date = Date()
     var contextTokens: Int = 0   // 最近一次请求的输入 token（当前上下文）
     var summary: String {
         messages.last { $0.role == .assistant && !$0.content.isEmpty }?.content
             .replacingOccurrences(of: "\n", with: " ") ?? ""
+    }
+}
+
+extension AIConversation {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "新聊天"
+        messages = try c.decodeIfPresent([AIMessage].self, forKey: .messages) ?? []
+        usage = try c.decodeIfPresent(TokenUsage.self, forKey: .usage) ?? TokenUsage()
+        serverID = try c.decodeIfPresent(UUID.self, forKey: .serverID)
+        memoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .memoryEnabled) ?? false
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens) ?? 0
+    }
+}
+
+// MARK: - 记忆库（/memory）
+
+struct AIMemoryEntry: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var content: String
+    var date: Date = Date()
+}
+
+enum AIMemoryLogic {
+    /// 面板/命令说明（动态）：说清开和关分别意味着什么。
+    static func description(enabled: Bool) -> String {
+        enabled
+            ? "记忆已开启：本对话会读取记忆库，AI 也能把值得长期记住的事写入记忆。轻点关闭。"
+            : "记忆已关闭：本对话不读取也不写入记忆。轻点开启。"
+    }
+
+    /// 开启时注入系统提示词的记忆段；关闭或无条目返回 nil（不读取）。
+    static func systemPromptSection(entries: [AIMemoryEntry], enabled: Bool,
+                                    allowWrite: Bool = true) -> String? {
+        guard enabled else { return nil }
+        var lines = [allowWrite
+            ? "长期记忆已开启。用户提到值得长期记住的偏好、服务器情况、约定等，用 save_memory 工具写入记忆库（只记事实，不记密码/token/UUID 等凭据）。"
+            : "长期记忆已开启（计划模式下只读取、不写入）。"]
+        if entries.isEmpty {
+            lines.append("记忆库目前是空的。")
+        } else {
+            lines.append("已有记忆：")
+            lines += entries.map { "- \($0.content)" }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - 对话压缩（/compact）
+
+enum AICompactLogic {
+    static let summaryInstruction = "把下面这段对话历史压缩成一份简洁完整的摘要，保留：用户目标、已确认的事实与结论、服务器与协议等关键信息（凭据已脱敏，保持脱敏）、已执行的操作与结果、未解决的问题和下一步。只输出摘要本身，不要寒暄。"
+
+    /// 拼给模型的对话原文（工具输出脱敏、思考不带、附件只留名称）。
+    static func transcript(messages: [AIMessage], maxCharacters: Int = 80_000) -> String {
+        let lines = messages.compactMap { m -> String? in
+            let body = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !body.isEmpty else { return nil }
+            switch m.role {
+            case .user: return "用户：\(body)"
+            case .assistant: return "助手：\(body)"
+            case .tool: return "工具\(m.toolName.map { "（\($0)）" } ?? "")输出：\(AISecretRedactor.redacted(body))"
+            case .system: return nil
+            }
+        }
+        let full = lines.joined(separator: "\n\n")
+        guard full.count > maxCharacters else { return full }
+        return "（更早的历史已截断）\n" + String(full.suffix(maxCharacters))
+    }
+
+    static func canCompact(messages: [AIMessage]) -> Bool {
+        messages.filter { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count >= 2
+    }
+
+    /// 压缩成功后替换历史：一条摘要消息继续聊。
+    static func replacedMessages(summary: String) -> [AIMessage] {
+        [AIMessage(role: .assistant,
+                   content: "📦 对话已压缩成摘要，后续基于摘要继续：\n\n\(summary.trimmingCharacters(in: .whitespacesAndNewlines))")]
     }
 }
 
@@ -363,7 +445,8 @@ struct AIQuickPrompt: Identifiable {
 // MARK: - 斜杠命令
 
 enum AISlashCommand: Equatable {
-    case help, newChat, clear, plan(Bool?), usage, model, server, skills
+    case help, newChat, clear, compact, memory(Bool?), thinking(AIReasoningEffort?)
+    case plan(Bool?), usage, model, server, skills
     case skill(name: String, rest: String)
     case unknown(String)
 
@@ -377,6 +460,20 @@ enum AISlashCommand: Equatable {
         case "help", "帮助": return .help
         case "new", "新聊天": return .newChat
         case "clear", "清空": return .clear
+        case "compact", "压缩": return .compact
+        case "memory", "记忆":
+            if rest == "on" || rest == "开" { return .memory(true) }
+            if rest == "off" || rest == "关" { return .memory(false) }
+            return .memory(nil)
+        case "thinking", "思考":
+            switch rest.lowercased() {
+            case "off", "关": return .thinking(.off)
+            case "low", "低": return .thinking(.low)
+            case "high", "高": return .thinking(.high)
+            case "max", "最大", "最大值": return .thinking(.max)
+            case "on", "开": return .thinking(.high)
+            default: return .thinking(nil)
+            }
         case "plan", "计划":
             if rest == "on" || rest == "开" { return .plan(true) }
             if rest == "off" || rest == "关" { return .plan(false) }
@@ -394,7 +491,11 @@ enum AISlashCommand: Equatable {
 
     static let helpText = """
     可用斜杠命令：
-    /new 新聊天 · /clear 清空当前对话 · /plan 开关计划模式
+    /clear 清空本次对话的全部消息
+    /compact 把对话历史压缩成摘要，省 Token 继续聊
+    /memory 开关长期记忆（本对话读取/写入记忆库）
+    /thinking 开关深度思考，可加 低/高/最大（如 /thinking 高）
+    /new 新聊天 · /plan 开关计划模式（只出方案不执行）
     /model 模型设置 · /server 选择目标服务器 · /skills 技能
     /skill <名称> <问题> 用指定技能提问 · /usage 查看 Token 用量
     """

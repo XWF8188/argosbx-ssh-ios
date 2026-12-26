@@ -103,7 +103,7 @@ struct AIClient {
     // MARK: - 流式聊天
 
     /// history 为完整消息（含 tool 结果）；toolsEnabled 时带上服务器工具定义。
-    func streamChat(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool = false)
+    func streamChat(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool = false, memoryEnabled: Bool = false)
         -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -111,15 +111,15 @@ struct AIClient {
                     switch provider.protocolKind {
                     case .anthropicMessages:
                         try await streamAnthropic(system: system, history: history,
-                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled,
                                                   into: continuation)
                     case .openAIResponses:
                         try await streamResponses(system: system, history: history,
-                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                                  toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled,
                                                   into: continuation)
                     case .openAIChat:
                         try await streamOpenAI(system: system, history: history,
-                                               toolsEnabled: toolsEnabled, browserEnabled: browserEnabled,
+                                               toolsEnabled: toolsEnabled, browserEnabled: browserEnabled, memoryEnabled: memoryEnabled,
                                                into: continuation)
                     }
                     continuation.yield(.finished)
@@ -156,6 +156,20 @@ struct AIClient {
                        "properties": ["url": ["type": "string", "description": "要打开的完整 URL"]],
                        "required": ["url"]],
     ]]
+    private static let memoryToolOpenAI: [String: Any] = ["type": "function", "function": [
+        "name": "save_memory",
+        "description": "把一条值得长期记住的事实写入记忆库（用户偏好、服务器情况、约定等）。不要写入密码/token/UUID 等凭据。",
+        "parameters": ["type": "object",
+                       "properties": ["content": ["type": "string", "description": "要记住的内容，一句话"]],
+                       "required": ["content"]],
+    ]]
+    private static let memoryToolAnthropic: [String: Any] = [
+        "name": "save_memory",
+        "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
+        "input_schema": ["type": "object",
+                         "properties": ["content": ["type": "string"]],
+                         "required": ["content"]]]
+
     private static let browserToolAnthropic: [String: Any] = [
         "name": "browser_open",
         "description": "打开一个网页 URL 并返回页面文本摘要（内置浏览器）。",
@@ -200,7 +214,7 @@ struct AIClient {
         return parts
     }
 
-    private func streamOpenAI(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool,
+    private func streamOpenAI(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool,
                               into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("chat/completions") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -227,6 +241,14 @@ struct AIClient {
         }
         var tools: [[String: Any]] = toolsEnabled ? Self.toolDefinitionsOpenAI : []
         if browserEnabled { tools.append(Self.browserToolOpenAI) }
+        if memoryEnabled { tools.append(Self.memoryToolOpenAI) }
+        if memoryEnabled {
+            tools.append(["type": "function", "name": "save_memory",
+                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
+                          "parameters": ["type": "object",
+                                         "properties": ["content": ["type": "string"]],
+                                         "required": ["content"]]])
+        }
         if !tools.isEmpty { body["tools"] = tools }
 
         var req = makeRequest(url: url)
@@ -290,7 +312,7 @@ struct AIClient {
         return u
     }
 
-    private func streamAnthropic(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool,
+    private func streamAnthropic(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool,
                                  into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("messages") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -335,6 +357,14 @@ struct AIClient {
         }
         var tools: [[String: Any]] = toolsEnabled ? Self.toolDefinitionsAnthropic : []
         if browserEnabled { tools.append(Self.browserToolAnthropic) }
+        if memoryEnabled { tools.append(Self.memoryToolAnthropic) }
+        if memoryEnabled {
+            tools.append(["type": "function", "name": "save_memory",
+                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
+                          "parameters": ["type": "object",
+                                         "properties": ["content": ["type": "string"]],
+                                         "required": ["content"]]])
+        }
         if !tools.isEmpty { body["tools"] = tools }
 
         var req = makeRequest(url: url)
@@ -399,7 +429,7 @@ struct AIClient {
 
     // MARK: - OpenAI Responses 协议（真流式）
 
-    private func streamResponses(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool,
+    private func streamResponses(system: String, history: [AIMessage], toolsEnabled: Bool, browserEnabled: Bool, memoryEnabled: Bool,
                                  into continuation: AsyncThrowingStream<AIStreamEvent, Error>.Continuation) async throws {
         guard let url = provider.endpoint("responses") else {
             throw AIClientError(message: "Base URL 不合法：\(provider.baseURL)")
@@ -459,6 +489,13 @@ struct AIClient {
                           "parameters": ["type": "object",
                                          "properties": ["url": ["type": "string"]],
                                          "required": ["url"]]])
+        }
+        if memoryEnabled {
+            tools.append(["type": "function", "name": "save_memory",
+                          "description": "把一条值得长期记住的事实写入记忆库。不要写入密码/token/UUID 等凭据。",
+                          "parameters": ["type": "object",
+                                         "properties": ["content": ["type": "string"]],
+                                         "required": ["content"]]])
         }
         if !tools.isEmpty { body["tools"] = tools }
 

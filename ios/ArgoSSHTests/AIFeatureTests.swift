@@ -553,6 +553,68 @@ final class AIFeatureTests: XCTestCase {
         XCTAssertEqual(AIReasoningEffort.max.anthropicThinkingBudget, 32768)
     }
 
+    // MARK: - /clear /compact /memory /thinking
+
+    func testNewSlashCommandsParsing() {
+        XCTAssertEqual(AISlashCommand.parse("/compact"), .compact)
+        XCTAssertEqual(AISlashCommand.parse("/压缩"), .compact)
+        XCTAssertEqual(AISlashCommand.parse("/memory"), .memory(nil))
+        XCTAssertEqual(AISlashCommand.parse("/memory on"), .memory(true))
+        XCTAssertEqual(AISlashCommand.parse("/memory 关"), .memory(false))
+        XCTAssertEqual(AISlashCommand.parse("/thinking"), .thinking(nil))
+        XCTAssertEqual(AISlashCommand.parse("/thinking 低"), .thinking(.low))
+        XCTAssertEqual(AISlashCommand.parse("/thinking high"), .thinking(.high))
+        XCTAssertEqual(AISlashCommand.parse("/thinking 最大"), .thinking(.max))
+        XCTAssertEqual(AISlashCommand.parse("/thinking off"), .thinking(.off))
+        XCTAssertTrue(AISlashCommand.helpText.contains("/compact"))
+        XCTAssertTrue(AISlashCommand.helpText.contains("/memory"))
+        XCTAssertTrue(AISlashCommand.helpText.contains("/thinking"))
+    }
+
+    func testMemoryInjectionOnlyWhenEnabled() {
+        let entries = [AIMemoryEntry(content: "用户偏好简洁回答")]
+        XCTAssertNil(AIMemoryLogic.systemPromptSection(entries: entries, enabled: false))
+        let section = AIMemoryLogic.systemPromptSection(entries: entries, enabled: true)
+        XCTAssertTrue(section?.contains("用户偏好简洁回答") == true)
+        XCTAssertTrue(section?.contains("save_memory") == true)
+        XCTAssertTrue(AIMemoryLogic.description(enabled: false).contains("不读取也不写入"))
+        XCTAssertTrue(AIMemoryLogic.description(enabled: true).contains("已开启"))
+        // 系统提示词：关时不带记忆，开时带
+        let off = AISystemPromptBuilder.build(
+            userPrompt: "", replyLanguage: "自动", planMode: false,
+            browserEnabled: false, serverName: nil, skills: [],
+            memories: entries, memoryEnabled: false, extra: nil)
+        XCTAssertFalse(off.contains("用户偏好简洁回答"))
+        let on = AISystemPromptBuilder.build(
+            userPrompt: "", replyLanguage: "自动", planMode: false,
+            browserEnabled: false, serverName: nil, skills: [],
+            memories: entries, memoryEnabled: true, extra: nil)
+        XCTAssertTrue(on.contains("用户偏好简洁回答"))
+    }
+
+    func testCompactLogic() {
+        let messages = [
+            AIMessage(role: .user, content: "查一下磁盘"),
+            AIMessage(role: .tool, content: "password=abc123456 磁盘 40%", toolName: "inspect_server"),
+            AIMessage(role: .assistant, content: "磁盘用了 40%。"),
+        ]
+        XCTAssertTrue(AICompactLogic.canCompact(messages: messages))
+        XCTAssertFalse(AICompactLogic.canCompact(messages: [messages[0]]))
+        let transcript = AICompactLogic.transcript(messages: messages)
+        XCTAssertTrue(transcript.contains("用户：查一下磁盘"))
+        XCTAssertFalse(transcript.contains("abc123456"))   // 工具输出脱敏后再压缩
+        let replaced = AICompactLogic.replacedMessages(summary: "摘要内容")
+        XCTAssertEqual(replaced.count, 1)
+        XCTAssertTrue(replaced[0].content.contains("摘要内容"))
+        XCTAssertTrue(replaced[0].content.contains("已压缩"))
+    }
+
+    func testConversationMemoryFlagOldJSON() throws {
+        let json = #"{"id":"11111111-1111-1111-1111-111111111111","title":"旧聊天"}"#
+        let conv = try JSONDecoder().decode(AIConversation.self, from: Data(json.utf8))
+        XCTAssertFalse(conv.memoryEnabled)
+    }
+
     func testEmptySystemPromptFallsBackToDefault() {
         let prompt = AISystemPromptBuilder.build(
             userPrompt: "   ", replyLanguage: "自动", planMode: false,

@@ -15,6 +15,8 @@ final class AIChatEngine: ObservableObject {
     @Published var errorMessage: String?
     /// 失败后可点「重试」续接（只重试模型请求，不重跑已执行的服务器命令）
     @Published var canRetry = false
+    /// /compact 压缩中（调模型生成摘要；失败保留原文）
+    @Published var isCompacting = false
 
     struct PendingCommand: Identifiable {
         let id = UUID()
@@ -86,6 +88,57 @@ final class AIChatEngine: ObservableObject {
         autoRetriedThisTurn = false
         appWasBackgroundedThisTurn = false
         retryInternal()
+    }
+
+    /// /compact：调当前模型把历史压成摘要，成功才替换；失败保留原文。
+    func compact(ai: AIStore) {
+        guard !isStreaming, !isCompacting else { return }
+        guard AICompactLogic.canCompact(messages: conversation.messages) else {
+            errorMessage = "对话还太短，不用压缩。"
+            return
+        }
+        guard let provider = ai.activeProvider, !provider.selectedModel.isEmpty else {
+            errorMessage = "还没配置模型，先到「模型设置」添加服务商并选模型。"
+            return
+        }
+        let original = conversation.messages
+        isCompacting = true
+        errorMessage = nil
+        backgroundKeeper.begin(name: "AICompact")
+        streamTask = Task {
+            defer {
+                isCompacting = false
+                backgroundKeeper.end()
+            }
+            let client = AIClient(provider: provider, apiKey: ai.apiKey(for: provider),
+                                  settings: ai.settings, socks5Password: ai.socks5Password)
+            var summary = ""
+            do {
+                for try await event in client.streamChat(
+                    system: AICompactLogic.summaryInstruction,
+                    history: [AIMessage(role: .user,
+                                        content: AICompactLogic.transcript(messages: original))],
+                    toolsEnabled: false) {
+                    switch event {
+                    case .textDelta(let delta): summary += delta
+                    case .usage(let usage): conversation.usage.add(usage)
+                    default: break
+                    }
+                }
+            } catch {
+                if !(error is CancellationError) {
+                    errorMessage = "压缩失败，原文已保留：\(error.localizedDescription)"
+                }
+                return
+            }
+            guard !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                errorMessage = "压缩失败（模型没返回摘要），原文已保留。"
+                return
+            }
+            conversation.messages = AICompactLogic.replacedMessages(summary: summary)
+            conversation.contextTokens = 0
+            ai.upsertConversation(conversation)
+        }
     }
 
     private func retryInternal() {
@@ -180,7 +233,8 @@ final class AIChatEngine: ObservableObject {
                     for try await event in client.streamChat(system: system,
                                                              history: historyForModel,
                                                              toolsEnabled: toolsEnabled,
-                                                             browserEnabled: ai.settings.browserSkillEnabled && !planMode) {
+                                                             browserEnabled: ai.settings.browserSkillEnabled && !planMode,
+                                                             memoryEnabled: conversation.memoryEnabled && !planMode) {
                         switch event {
                         case .textDelta(let delta):
                             assistantText += delta
@@ -247,12 +301,14 @@ final class AIChatEngine: ObservableObject {
                 ai.upsertConversation(conversation)
 
                 guard !toolCalls.isEmpty, !planMode,
-                      server != nil || ai.settings.browserSkillEnabled else { return }
+                      server != nil || ai.settings.browserSkillEnabled
+                        || conversation.memoryEnabled else { return }
                 for call in toolCalls {
                     let started = Date()
                     let result = await runTool(call, ai: ai, server: server)
                     executedToolCountThisTurn += 1
-                    let command = call.name == "browser_open" ? call.url : call.command
+                    let command = call.name == "browser_open" ? call.url
+                        : (call.name == "save_memory" ? call.argument("content") : call.command)
                     conversation.messages.append(AIMessage(
                         role: .tool, content: result, toolName: call.name,
                         toolCommand: command.isEmpty ? nil : AISecretRedactor.redacted(command),
@@ -279,6 +335,8 @@ final class AIChatEngine: ObservableObject {
             browserEnabled: ai.settings.browserSkillEnabled,
             serverName: server?.displayName,
             skills: ai.enabledSkills,
+            memories: ai.memories,
+            memoryEnabled: conversation.memoryEnabled,
             extra: extra)
     }
 
@@ -293,6 +351,14 @@ final class AIChatEngine: ObservableObject {
     private func runToolRaw(_ call: AIToolCall, ai: AIStore, server: ServerProfile?) async -> String {
         // Plan 模式硬边界：即使模型硬发工具调用也直接拒绝，绝不执行
         guard !planMode else { return AIPlanGuard.blockedMessage }
+        if call.name == "save_memory" {
+            guard conversation.memoryEnabled else {
+                return "本对话记忆已关闭，没有写入。用 /memory 开启后再记。"
+            }
+            return ai.addMemory(call.argument("content"))
+                ? "已写入记忆库。"
+                : "内容为空，没有写入记忆。"
+        }
         if call.name == "browser_open" {
             guard ai.settings.browserSkillEnabled else { return "浏览器技能未启用。" }
             return await AIBrowserTool.fetchText(urlString: call.url)
@@ -410,6 +476,7 @@ struct AIChatView: View {
     @State private var showModelSettings = false
     @State private var showChatSettings = false
     @State private var showSkills = false
+    @State private var showMemories = false
     @State private var showFileImporter = false
     @State private var showPhotoPicker = false
     @State private var showVideoPicker = false
@@ -453,10 +520,11 @@ struct AIChatView: View {
                         ForEach(engine.conversation.messages) { message in
                             messageRow(message).id(message.id)
                         }
-                        if engine.isStreaming {
+                        if engine.isStreaming || engine.isCompacting {
                             HStack(spacing: 8) {
                                 ProgressView()
-                                Text(engine.planMode ? "计划中…" : "思考中…")
+                                Text(engine.isCompacting ? "正在把对话压缩成摘要…"
+                                     : (engine.planMode ? "计划中…" : "思考中…"))
                                     .font(.footnote).foregroundStyle(.secondary)
                                 Spacer()
                             }
@@ -600,6 +668,7 @@ struct AIChatView: View {
                     Button { showModelSettings = true } label: { Label("模型设置", systemImage: "cpu") }
                     Button { showChatSettings = true } label: { Label("聊天设置", systemImage: "slider.horizontal.3") }
                     Button { showSkills = true } label: { Label("技能", systemImage: "sparkles") }
+                    Button { showMemories = true } label: { Label("记忆库", systemImage: "brain.head.profile") }
                     if ai.settings.browserSkillEnabled {
                         Button { showBrowser = true } label: { Label("浏览器", systemImage: "globe") }
                     }
@@ -635,9 +704,19 @@ struct AIChatView: View {
             AIUsageDetailView(conversation: engine.conversation)
         }
         .sheet(isPresented: $showSkillPanel) {
-            AISkillPanelView(onPickSkill: { skill in
+            AISkillPanelView(memoryEnabled: engine.conversation.memoryEnabled,
+                             thinkingEffort: ai.settings.reasoningEffort,
+                             onPickSkill: { skill in
                 input = "/skill \(skill.name) "
-            }, onPickCommand: { input = $0 })
+            }, onPickCommand: { input = $0 },
+                             onRunCommand: { text in
+                if let command = AISlashCommand.parse(text) {
+                    handleSlash(command, raw: text)
+                }
+            }, onSetThinking: { effort in
+                ai.settings.reasoningEffort = effort
+                ai.saveSettings()
+            })
         }
         .sheet(isPresented: $showBrowser) {
             AIBrowserView()
@@ -653,6 +732,9 @@ struct AIChatView: View {
         }
         .sheet(isPresented: $showSkills) {
             NavigationStack { AISkillsView() }
+        }
+        .sheet(isPresented: $showMemories) {
+            AIMemoryLibraryView()
         }
         .fileImporter(isPresented: $showFileImporter,
                       allowedContentTypes: [.item],
@@ -938,9 +1020,27 @@ struct AIChatView: View {
         case .newChat:
             newChat()
         case .clear:
+            engine.stop()
             engine.conversation.messages = []
             engine.conversation.usage = TokenUsage()
+            engine.conversation.contextTokens = 0
             ai.upsertConversation(engine.conversation)
+        case .compact:
+            engine.compact(ai: ai)
+        case .memory(let value):
+            engine.conversation.memoryEnabled = value ?? !engine.conversation.memoryEnabled
+            ai.upsertConversation(engine.conversation)
+            appendLocal(AIMemoryLogic.description(enabled: engine.conversation.memoryEnabled))
+        case .thinking(let effort):
+            if let effort {
+                ai.settings.reasoningEffort = effort
+            } else {
+                ai.settings.reasoningEffort = ai.settings.reasoningEffort == .off ? .high : .off
+            }
+            ai.saveSettings()
+            appendLocal(ai.settings.reasoningEffort == .off
+                ? "深度思考已关：回复更快，也更省 Token。"
+                : "深度思考已开（\(ai.settings.reasoningEffort.title)）：思考越深越准，也越耗 Token。")
         case .plan(let value):
             engine.planMode = value ?? !engine.planMode
             appendLocal(engine.planMode ? "计划模式已开：只出计划，不执行命令。" : "计划模式已关。")
