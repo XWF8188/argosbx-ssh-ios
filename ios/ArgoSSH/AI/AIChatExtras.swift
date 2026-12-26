@@ -413,7 +413,8 @@ struct AIWebView: UIViewRepresentable {
     }
 }
 
-/// AI browser_open 工具：抓页面文本摘要（不执行 JS）。
+/// AI browser_open 工具：用 WKWebView 真加载页面并运行 JavaScript，
+/// 取渲染后的正文文本（innerText）交回助手；失败时回退抓 HTML 剥文本。
 enum AIBrowserTool {
     static func fetchText(urlString: String) async -> String {
         var text = urlString.trimmingCharacters(in: .whitespaces)
@@ -424,6 +425,10 @@ enum AIBrowserTool {
         }
         // AI 打开的页面进浏览器标签列表，用户可在浏览器页查看
         await MainActor.run { AIBrowserTabs.shared.open(url) }
+        if let rendered = await AIBrowserRenderer.shared.renderText(url: url),
+           !rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "[\(url.absoluteString)]\n" + String(rendered.prefix(8000))
+        }
         do {
             var req = URLRequest(url: url)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15",
@@ -454,6 +459,64 @@ enum AIBrowserTool {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// 后台 WKWebView 渲染器：加载页面、等 JS 跑完、取 document.body.innerText。
+@MainActor
+final class AIBrowserRenderer: NSObject, WKNavigationDelegate {
+    static let shared = AIBrowserRenderer()
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<String?, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    func renderText(url: URL) async -> String? {
+        finish(nil)   // 上一个未完成的先收尾，避免 continuation 泄漏
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844),
+                             configuration: config)
+        view.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15"
+        view.navigationDelegate = self
+        webView = view
+        return await withCheckedContinuation { cont in
+            continuation = cont
+            timeoutTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                self.finish(nil)
+            }
+            view.load(URLRequest(url: url, timeoutInterval: 25))
+        }
+    }
+
+    private func finish(_ text: String?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        webView?.stopLoading()
+        webView = nil
+        continuation?.resume(returning: text)
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // 给页面 JS 一点时间渲染动态内容，再取正文
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard self.webView === webView else { return }
+            let result = try? await webView.evaluateJavaScript(
+                "document.body ? document.body.innerText : ''")
+            self.finish(result as? String)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish(nil)
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        finish(nil)
     }
 }
 

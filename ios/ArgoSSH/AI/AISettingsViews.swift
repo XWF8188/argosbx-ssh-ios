@@ -328,7 +328,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("最大输出",
-                        "限制助手一次回复最多写多长（按 Token 算，约等于字数）。无限制就是不设上限，由模型自己决定；设小了长回答会被截断。") {
+                        "限制助手一次回复最多写多长（按 Token 算，约等于字数）。无限制就是不设上限，由模型自己决定（Anthropic 接口必填上限，按 16384 发送）；设小了长回答会被截断。") {
                     GlassCard {
                         Picker("最大输出", selection: $ai.settings.maxOutputTokens) {
                             Text("无限制").tag(0)
@@ -381,7 +381,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("执行超时",
-                        "execute_script 和 inspect_server 每条命令的超时时间。命令跑超过这个时间还没结束，就会被停掉并把已有输出交回助手。") {
+                        "execute_script 和 inspect_server 每条命令的超时时间。命令跑超过这个时间还没结束，App 就不再等它、把超时结果交回助手；服务器上命令可能还在继续跑。") {
                     GlassCard {
                         Picker("超时", selection: $ai.settings.commandTimeoutSeconds) {
                             ForEach(AIChatSettings.timeoutOptions, id: \.self) { seconds in
@@ -400,7 +400,7 @@ struct AIChatSettingsView: View {
                 }
 
                 section("用户技能",
-                        "创建和管理自定义技能。启用的技能会按需提供给助手，聊天里输入 / 也可直接使用。") {
+                        "创建和管理自定义技能。启用的技能每次对话都会提供给助手，聊天里输入 / 也可直接使用。") {
                     GlassCard {
                         NavigationLink {
                             AISkillsView()

@@ -98,6 +98,18 @@ enum AIReasoningEffort: String, Codable, CaseIterable, Identifiable {
         }
     }
     var apiValue: String? { self == .off ? nil : rawValue }
+    /// Anthropic extended thinking 预算（token）；关闭为 nil。
+    var anthropicThinkingBudget: Int? {
+        switch self {
+        case .off: return nil
+        case .minimal: return 1024
+        case .low: return 2048
+        case .medium: return 4096
+        case .high: return 8192
+        case .xhigh: return 16384
+        case .max: return 32768
+        }
+    }
 }
 
 /// 命令确认策略：普通命令多久确认一次。破坏性命令永远标红二次确认，

@@ -241,9 +241,13 @@ enum AISystemPromptBuilder {
                       serverName: String?,
                       skills: [AISkill],
                       extra: String?) -> String {
-        var parts = [userPrompt,
+        let prompt = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "你是 ArgoSSH 内置的服务器运维助手。回答简洁准确；涉及服务器操作时先说明再执行，优先只读巡检。"
+            : userPrompt
+        let language = replyLanguage == "自动" ? "跟随用户提问的语言" : replyLanguage
+        var parts = [prompt,
                      securityNotice,
-                     "回复语言：\(replyLanguage)。"]
+                     "回复语言：\(language)。"]
         if planMode {
             parts.append("当前是计划模式：只给出分析与执行计划，不要调用工具，不要真的执行命令。")
         } else if let serverName {

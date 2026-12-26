@@ -316,14 +316,23 @@ struct AIClient {
             case .system: break
             }
         }
+        // Anthropic 接口 max_tokens 必填：「无限制」按 16384 发送；
+        // 开 extended thinking 时预算必须小于 max_tokens，且温度只能为 1（不发送）。
+        let thinkingBudget = settings.reasoningEffort.anthropicThinkingBudget
+        var maxTokens = settings.maxOutputTokens > 0 ? settings.maxOutputTokens : 16384
+        if let thinkingBudget { maxTokens = max(maxTokens, thinkingBudget + 4096) }
         var body: [String: Any] = [
             "model": provider.selectedModel,
             "system": system,
             "messages": messages,
             "stream": true,
-            "max_tokens": settings.maxOutputTokens > 0 ? settings.maxOutputTokens : 4096,
+            "max_tokens": maxTokens,
         ]
-        if settings.temperatureEnabled { body["temperature"] = settings.temperature }
+        if let thinkingBudget {
+            body["thinking"] = ["type": "enabled", "budget_tokens": thinkingBudget]
+        } else if settings.temperatureEnabled {
+            body["temperature"] = settings.temperature
+        }
         var tools: [[String: Any]] = toolsEnabled ? Self.toolDefinitionsAnthropic : []
         if browserEnabled { tools.append(Self.browserToolAnthropic) }
         if !tools.isEmpty { body["tools"] = tools }

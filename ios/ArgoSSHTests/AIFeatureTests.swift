@@ -544,4 +544,20 @@ final class AIFeatureTests: XCTestCase {
         XCTAssertFalse(AIScrollBottomLogic.isNearBottom(
             distanceFromBottom: AIScrollBottomLogic.showThreshold, wasNearBottom: true))
     }
+
+    // MARK: - 设置名实一致审计
+
+    func testAnthropicThinkingBudget() {
+        XCTAssertNil(AIReasoningEffort.off.anthropicThinkingBudget)
+        XCTAssertEqual(AIReasoningEffort.minimal.anthropicThinkingBudget, 1024)
+        XCTAssertEqual(AIReasoningEffort.max.anthropicThinkingBudget, 32768)
+    }
+
+    func testEmptySystemPromptFallsBackToDefault() {
+        let prompt = AISystemPromptBuilder.build(
+            userPrompt: "   ", replyLanguage: "自动", planMode: false,
+            browserEnabled: false, serverName: nil, skills: [], extra: nil)
+        XCTAssertTrue(prompt.contains("服务器运维助手"))
+        XCTAssertTrue(prompt.contains("跟随用户提问的语言"))
+    }
 }

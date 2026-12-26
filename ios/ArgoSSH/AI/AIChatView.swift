@@ -162,7 +162,7 @@ final class AIChatEngine: ObservableObject {
                                   settings: ai.settings, socks5Password: ai.socks5Password)
             let system = buildSystemPrompt(ai: ai, server: server, extra: extraSystem)
             var rounds = 0
-            while rounds <= ai.settings.maxToolRounds {
+            while rounds < ai.settings.maxToolRounds {
                 rounds += 1
                 var assistantText = ""
                 var reasoningText = ""
@@ -260,7 +260,7 @@ final class AIChatEngine: ObservableObject {
                         toolSucceeded: !AIToolCardLogic.isFailureResult(result)))
                     ai.upsertConversation(conversation)
                 }
-                if rounds > ai.settings.maxToolRounds {
+                if rounds >= ai.settings.maxToolRounds {
                     conversation.messages.append(AIMessage(
                         role: .assistant,
                         content: "已达到工具轮数上限（\(ai.settings.maxToolRounds)），先暂停。发送新消息即可继续。"))
