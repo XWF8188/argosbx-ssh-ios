@@ -161,7 +161,17 @@ struct DeployView: View {
 
     private var serverSection: some View {
         GlassCard(title: "服务器") {
-            LabeledContent("地址", value: "\(server.username)@\(server.host):" + String(server.port))
+            VStack(spacing: 10) {
+                LabeledContent("地址", value: "\(server.username)@\(server.host):" + String(server.port))
+                NavigationLink {
+                    AIChatView(preselectedServer: server)
+                } label: {
+                    Label("问 AI（带这台服务器上下文）", systemImage: "sparkles")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(GlassTheme.accent)
+            }
         }
     }
 

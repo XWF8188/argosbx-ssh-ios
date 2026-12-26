@@ -25,6 +25,27 @@ struct ServerListView: View {
                             }
                         }
                     }
+                    NavigationLink {
+                        AIChatView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles")
+                                .font(.title3)
+                                .foregroundStyle(GlassTheme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("AI 聊天").font(.headline).foregroundStyle(.primary)
+                                Text("选服务器后可巡检/执行命令，没选纯聊天")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.bold()).foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                        .padding(GlassTheme.cardPadding)
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: GlassTheme.cardRadius))
+                    }
+                    .buttonStyle(.plain)
                     Text(versionText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
