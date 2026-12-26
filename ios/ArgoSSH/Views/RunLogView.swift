@@ -19,6 +19,8 @@ struct RunLogView: View {
     @State private var links: [String] = []
     @State private var runTask: Task<Void, Never>?
     @State private var copiedAll = false
+    /// SSH 执行中切后台保活（系统给的后台时间有限，长部署仍可能被挂起）
+    @State private var backgroundKeeper = BackgroundTaskKeeper()
 
     var body: some View {
         NavigationStack {
@@ -153,6 +155,8 @@ struct RunLogView: View {
             return
         }
 
+        backgroundKeeper.begin(name: "SSHRun")
+        defer { backgroundKeeper.end() }
         let stream = SSHService.run(server: server, password: password, command: command)
         let task = Task { @MainActor in
             for await event in stream {

@@ -162,6 +162,71 @@ final class AIFeatureTests: XCTestCase {
         XCTAssertTrue(AIPlanGuard.toolsEnabled(planMode: false, hasServer: true))
     }
 
+    func testRetryDecisionBackgroundNetworkAutoRetriesOnce() {
+        let lost = URLError.Code.networkConnectionLost.rawValue
+        // 切后台断流：自动重试一次模型请求
+        XCTAssertEqual(AIRetryPolicy.decide(errorCode: lost, isCancellation: false,
+                                            alreadyAutoRetried: false,
+                                            appWasBackgrounded: true,
+                                            executedToolCount: 0),
+                       .autoRetryModelOnly)
+        // 已自动重试过：不再自动，改手动按钮
+        XCTAssertEqual(AIRetryPolicy.decide(errorCode: lost, isCancellation: false,
+                                            alreadyAutoRetried: true,
+                                            appWasBackgrounded: true,
+                                            executedToolCount: 0),
+                       .manualRetry)
+        // 没切后台的网络错误：不自动重试，给按钮
+        XCTAssertEqual(AIRetryPolicy.decide(errorCode: lost, isCancellation: false,
+                                            alreadyAutoRetried: false,
+                                            appWasBackgrounded: false,
+                                            executedToolCount: 0),
+                       .manualRetry)
+    }
+
+    func testRetryDecisionNeverRerunsExecutedCommands() {
+        let lost = URLError.Code.networkConnectionLost.rawValue
+        // 本轮已执行过服务器命令：仍可自动重试，因为重试的只是模型请求，
+        // 工具结果已在历史里续接，命令不会重跑
+        XCTAssertEqual(AIRetryPolicy.decide(errorCode: lost, isCancellation: false,
+                                            alreadyAutoRetried: false,
+                                            appWasBackgrounded: true,
+                                            executedToolCount: 3),
+                       .autoRetryModelOnly)
+    }
+
+    func testRetryDecisionCancellationAndNonNetwork() {
+        // 用户主动停止：绝不重试
+        XCTAssertEqual(AIRetryPolicy.decide(errorCode: URLError.Code.cancelled.rawValue,
+                                            isCancellation: true,
+                                            alreadyAutoRetried: false,
+                                            appWasBackgrounded: true,
+                                            executedToolCount: 0),
+                       .none)
+        // 非网络错误（如接口报错）：手动重试按钮
+        XCTAssertEqual(AIRetryPolicy.decide(errorCode: nil, isCancellation: false,
+                                            alreadyAutoRetried: false,
+                                            appWasBackgrounded: true,
+                                            executedToolCount: 0),
+                       .manualRetry)
+        XCTAssertTrue(AIRetryPolicy.isNetworkError(
+            code: URLError.Code.notConnectedToInternet.rawValue))
+        XCTAssertFalse(AIRetryPolicy.isNetworkError(code: 401))
+        XCTAssertFalse(AIRetryPolicy.isNetworkError(code: nil))
+    }
+
+    func testRetryFriendlyMessage() {
+        let lost = URLError.Code.networkConnectionLost.rawValue
+        let backgrounded = AIRetryPolicy.friendlyMessage(
+            errorCode: lost, original: "网络连接已中断。", appWasBackgrounded: true)
+        XCTAssertTrue(backgrounded.contains("切后台"))
+        XCTAssertTrue(backgrounded.contains("不会重跑"))
+        // 非网络错误保留原信息
+        XCTAssertEqual(AIRetryPolicy.friendlyMessage(
+            errorCode: nil, original: "API Key 不对", appWasBackgrounded: false),
+                       "API Key 不对")
+    }
+
     func testAPIKeyNeverInPersistedJSON() throws {
         // API Key 只存 Keychain：服务商/设置/会话的持久化 JSON 里绝不能出现 Key
         let secret = "sk-test-secret-do-not-store"

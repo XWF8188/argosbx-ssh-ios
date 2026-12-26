@@ -13,6 +13,8 @@ final class AIChatEngine: ObservableObject {
     @Published var planMode = false
     @Published var pendingCommand: PendingCommand?
     @Published var errorMessage: String?
+    /// 失败后可点「重试」续接（只重试模型请求，不重跑已执行的服务器命令）
+    @Published var canRetry = false
 
     struct PendingCommand: Identifiable {
         let id = UUID()
@@ -23,15 +25,70 @@ final class AIChatEngine: ObservableObject {
 
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
     private var streamTask: Task<Void, Never>?
+    private let backgroundKeeper = BackgroundTaskKeeper()
+    private var lifecycleCancellables: Set<AnyCancellable> = []
+    /// 本轮期间切过后台（断流多半因此，回前台自动重试一次）
+    private var appWasBackgroundedThisTurn = false
+    private var autoRetriedThisTurn = false
+    private var pendingAutoRetry = false
+    private var executedToolCountThisTurn = 0
+    /// 递增令牌：用户停止/新发消息后，旧的延迟自动重试作废
+    private var retryGeneration = 0
+
+    private struct TurnContext {
+        weak var ai: AIStore?
+        var server: ServerProfile?
+        var extraSystem: String?
+    }
+    private var lastContext: TurnContext?
 
     init(conversation: AIConversation) {
         self.conversation = conversation
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in
+                    if self.isStreaming { self.appWasBackgroundedThisTurn = true }
+                }
+            }
+            .store(in: &lifecycleCancellables)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in
+                    guard self.pendingAutoRetry, !self.isStreaming else { return }
+                    self.pendingAutoRetry = false
+                    self.retryInternal()
+                }
+            }
+            .store(in: &lifecycleCancellables)
     }
 
     func stop() {
+        retryGeneration += 1
+        pendingAutoRetry = false
+        canRetry = false
         streamTask?.cancel()
         isStreaming = false
+        backgroundKeeper.end()
         resolveConfirm(false)
+    }
+
+    /// 用户点「重试」：只重新发模型请求续接，历史里的工具结果保留，
+    /// 已执行的服务器命令绝不重跑。
+    func retry() {
+        guard !isStreaming else { return }
+        pendingAutoRetry = false
+        autoRetriedThisTurn = false
+        appWasBackgroundedThisTurn = false
+        retryInternal()
+    }
+
+    private func retryInternal() {
+        guard !isStreaming, let context = lastContext, let ai = context.ai else { return }
+        canRetry = false
+        errorMessage = nil
+        runTurn(ai: ai, server: context.server, extraSystem: context.extraSystem)
     }
 
     func resolveConfirm(_ approved: Bool) {
@@ -56,11 +113,45 @@ final class AIChatEngine: ObservableObject {
         ai.recordSent(text)
         ai.markOpen(conversation.id)
         ai.upsertConversation(conversation)
+        retryGeneration += 1
+        appWasBackgroundedThisTurn = false
+        autoRetriedThisTurn = false
+        pendingAutoRetry = false
+        executedToolCountThisTurn = 0
+        runTurn(ai: ai, server: server, extraSystem: extraSystem)
+    }
+
+    /// 跑一轮模型请求 + 工具循环。重试也走这里：不追加用户消息，
+    /// 历史（含已执行的工具结果）原样发给模型续接，不重跑命令。
+    private func runTurn(ai: AIStore, server: ServerProfile?, extraSystem: String?) {
+        guard let provider = ai.activeProvider, !provider.selectedModel.isEmpty else {
+            errorMessage = "还没配置模型，先到「模型设置」添加服务商并选模型。"
+            canRetry = false
+            return
+        }
+        lastContext = TurnContext(ai: ai, server: server, extraSystem: extraSystem)
         isStreaming = true
         errorMessage = nil
+        canRetry = false
+        // 流式回复/工具执行期间申请后台时间，切后台不立刻断流
+        backgroundKeeper.begin(name: "AIChatTurn")
 
         streamTask = Task {
-            defer { isStreaming = false }
+            defer {
+                isStreaming = false
+                backgroundKeeper.end()
+                if pendingAutoRetry,
+                   UIApplication.shared.applicationState == .active {
+                    pendingAutoRetry = false
+                    let generation = retryGeneration
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        guard !self.isStreaming,
+                              self.retryGeneration == generation else { return }
+                        self.retryInternal()
+                    }
+                }
+            }
             let client = AIClient(provider: provider, apiKey: ai.apiKey(for: provider),
                                   settings: ai.settings, socks5Password: ai.socks5Password)
             let system = buildSystemPrompt(ai: ai, server: server, extra: extraSystem)
@@ -91,13 +182,47 @@ final class AIChatEngine: ObservableObject {
                         }
                     }
                 } catch {
-                    if assistantText.isEmpty {
+                    // 失败的这一截回复丢弃，重试时模型重新生成，避免重复/半截
+                    if conversation.messages.indices.contains(assistantIndex) {
                         conversation.messages.remove(at: assistantIndex)
                     }
-                    if !(error is CancellationError) {
-                        errorMessage = error.localizedDescription
-                    }
                     ai.upsertConversation(conversation)
+                    let isCancellation = error is CancellationError
+                        || (error as? URLError)?.code == .cancelled
+                    let errorCode = (error as? URLError)?.code.rawValue
+                    let decision = AIRetryPolicy.decide(
+                        errorCode: errorCode,
+                        isCancellation: isCancellation,
+                        alreadyAutoRetried: autoRetriedThisTurn,
+                        appWasBackgrounded: appWasBackgroundedThisTurn,
+                        executedToolCount: executedToolCountThisTurn)
+                    switch decision {
+                    case .none:
+                        break
+                    case .autoRetryModelOnly:
+                        autoRetriedThisTurn = true
+                        if UIApplication.shared.applicationState == .active {
+                            errorMessage = "刚才切后台网络中断了，正在自动重试（已执行的命令不会重跑）…"
+                            let generation = retryGeneration
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                                guard !self.isStreaming,
+                                      self.retryGeneration == generation else { return }
+                                self.retryInternal()
+                            }
+                        } else {
+                            // 还在后台：等回前台再自动重试，不在后台空耗
+                            pendingAutoRetry = true
+                            errorMessage = "切后台时网络连接中断了，回到 App 后会自动重试。已执行的服务器命令不会重跑。"
+                            canRetry = true
+                        }
+                    case .manualRetry:
+                        errorMessage = AIRetryPolicy.friendlyMessage(
+                            errorCode: errorCode,
+                            original: error.localizedDescription,
+                            appWasBackgrounded: appWasBackgroundedThisTurn)
+                        canRetry = true
+                    }
                     return
                 }
                 if assistantText.isEmpty, toolCalls.isEmpty {
@@ -109,6 +234,7 @@ final class AIChatEngine: ObservableObject {
                       server != nil || ai.settings.browserSkillEnabled else { return }
                 for call in toolCalls {
                     let result = await runTool(call, ai: ai, server: server)
+                    executedToolCountThisTurn += 1
                     conversation.messages.append(AIMessage(role: .tool, content: result, toolName: call.name))
                     ai.upsertConversation(conversation)
                 }
@@ -301,8 +427,19 @@ struct AIChatView: View {
                         }
                         if let error = engine.errorMessage {
                             GlassCard {
-                                Label(error, systemImage: "exclamationmark.triangle")
-                                    .font(.footnote).foregroundStyle(.red)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Label(error, systemImage: "exclamationmark.triangle")
+                                        .font(.footnote).foregroundStyle(.red)
+                                    if engine.canRetry && !engine.isStreaming {
+                                        Button {
+                                            engine.retry()
+                                        } label: {
+                                            Label("重试（不重跑已执行的命令）",
+                                                  systemImage: "arrow.clockwise")
+                                        }
+                                        .buttonStyle(.glass)
+                                    }
+                                }
                             }
                         }
                     }

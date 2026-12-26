@@ -366,6 +366,71 @@ enum AIPlanGuard {
     static let blockedMessage = "计划模式下不执行命令，只出方案。关掉计划模式后再让我执行。"
 }
 
+// MARK: - 切后台断流重试决策
+
+/// 一轮模型请求失败后怎么办。纯逻辑，可单测。
+/// 关键安全边界：重试只重新发模型请求（历史里已有工具结果，模型接着续），
+/// 绝不重跑已执行的服务器命令；命令执行本身失败/超时不走这里自动重试。
+enum AIRetryDecision: Equatable {
+    /// 回前台后自动重试一次模型请求（不重跑命令）
+    case autoRetryModelOnly
+    /// 不自动重试，显示「重试」按钮让用户点（同样只重试模型请求）
+    case manualRetry
+    /// 不重试（用户主动停止等）
+    case none
+}
+
+enum AIRetryPolicy {
+    /// 视为「网络中断」类、可自动重试的 URLError code
+    static let networkErrorCodes: Set<Int> = [
+        URLError.Code.notConnectedToInternet.rawValue,   // -1009
+        URLError.Code.networkConnectionLost.rawValue,    // -1005
+        URLError.Code.timedOut.rawValue,                 // -1001
+        URLError.Code.cannotConnectToHost.rawValue,      // -1004
+        URLError.Code.cannotFindHost.rawValue,           // -1003
+        URLError.Code.dnsLookupFailed.rawValue,          // -1006
+        URLError.Code.secureConnectionFailed.rawValue,   // -1200
+        URLError.Code.dataNotAllowed.rawValue,           // -1020
+        URLError.Code.internationalRoamingOff.rawValue,  // -1018
+    ]
+
+    static func isNetworkError(code: Int?) -> Bool {
+        guard let code else { return false }
+        return networkErrorCodes.contains(code)
+    }
+
+    /// - Parameters:
+    ///   - errorCode: URLError code，非网络错误传 nil
+    ///   - isCancellation: 用户主动停止 / 任务被取消
+    ///   - alreadyAutoRetried: 本轮是否已自动重试过（只自动重试一次）
+    ///   - appWasBackgrounded: 本轮期间 App 是否切过后台（断流多半因此）
+    ///   - executedToolCount: 本轮已执行的服务器命令数。>0 也不影响自动重试：
+    ///     重试的是模型请求，工具结果已在历史里，不会重跑命令。
+    static func decide(errorCode: Int?,
+                       isCancellation: Bool,
+                       alreadyAutoRetried: Bool,
+                       appWasBackgrounded: Bool,
+                       executedToolCount: Int) -> AIRetryDecision {
+        if isCancellation { return .none }
+        _ = executedToolCount // 已执行命令不重跑，见上方说明
+        if isNetworkError(code: errorCode), appWasBackgrounded, !alreadyAutoRetried {
+            return .autoRetryModelOnly
+        }
+        return .manualRetry
+    }
+
+    /// 错误提示人话版：网络类说清原因和下一步，其他保留原信息。
+    static func friendlyMessage(errorCode: Int?, original: String,
+                                appWasBackgrounded: Bool) -> String {
+        if isNetworkError(code: errorCode) {
+            return appWasBackgrounded
+                ? "切后台时网络连接中断了。已执行的服务器命令不会重跑，点「重试」让 AI 接着刚才的结果继续。"
+                : "网络连接中断了，检查网络后点「重试」。已执行的服务器命令不会重跑。"
+        }
+        return original
+    }
+}
+
 
 extension AIProviderConfig {
     init(from decoder: Decoder) throws {
