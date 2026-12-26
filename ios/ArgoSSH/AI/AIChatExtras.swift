@@ -24,7 +24,7 @@ struct AIOpenChatsView: View {
                     if ai.openConversations.isEmpty {
                         GlassCard { Text("没有打开的聊天。").foregroundStyle(.secondary) }
                     }
-                    ForEach(ai.openConversations) { conversation in
+                    ForEach(ai.openConversations, id: \.id) { (conversation: AIConversation) in
                         GlassCard {
                             HStack(spacing: 10) {
                                 Image(systemName: conversation.id == currentID
@@ -247,7 +247,7 @@ struct AISkillPanelView: View {
                 VStack(spacing: GlassTheme.cardSpacing) {
                     Text("技能").font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(ai.skills) { skill in
+                    ForEach(ai.skills, id: \.id) { (skill: AISkill) in
                         GlassCard {
                             HStack(spacing: 10) {
                                 Image(systemName: "star.fill").foregroundStyle(GlassTheme.accent)
@@ -380,7 +380,7 @@ struct AIMemoryLibraryView: View {
                             .frame(maxWidth: .infinity)
                         }
                     } else {
-                        ForEach(ai.memories) { entry in
+                        ForEach(ai.memories, id: \.id) { (entry: AIMemoryEntry) in
                             GlassCard {
                                 HStack(alignment: .top, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 4) {

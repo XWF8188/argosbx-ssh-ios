@@ -239,6 +239,7 @@ final class AIChatEngine: ObservableObject {
                 var toolCalls: [AIToolCall] = []
                 let assistantIndex = conversation.messages.count
                 conversation.messages.append(AIMessage(role: .assistant, content: ""))
+                var sawUsageThisRound = false
                 do {
                     let toolsEnabled = AIPlanGuard.toolsEnabled(planMode: planMode, hasServer: server != nil)
                     let secrets = knownSecrets(ai: ai, server: server)
@@ -262,7 +263,6 @@ final class AIChatEngine: ObservableObject {
                             }
                             return copy
                         }
-                    var sawUsageThisRound = false
                     for try await event in client.streamChat(system: system,
                                                              history: historyForModel,
                                                              toolsEnabled: toolsEnabled,
